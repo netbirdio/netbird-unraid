@@ -23,7 +23,10 @@ $manageDns = ($cfg['MANAGE_DNS'] ?? '1') === '1';
 // account's minimum ML-KEM mode can raise it, and ML-KEM switches Rosenpass off.
 $pqLocal      = Netbird\pqMode($cfg);
 $pqInEffect   = $status ? Netbird\pqModeInEffect($status) : 'off';
-$pqByAccount  = Netbird\mlkemRaisedByAccount($pqLocal, $pqInEffect);
+// Why the daemon runs stricter than the saved choice, if it does (see
+// mlkemRaiseCause). The profile lookup only runs in that case.
+$pqRaise      = Netbird\mlkemStricter($pqInEffect, $pqLocal)
+    ? Netbird\mlkemRaiseCause($pqLocal, $pqInEffect, Netbird\mlkemStoredMode()) : '';
 $pqConnected  = 0;
 $pqProtected  = 0;
 $pqHandshaken = 0;
@@ -176,10 +179,22 @@ if ($daemonReady && !$status) {
                     <?php if ($pqInEffect !== 'off' && $pqConnected > 0): ?>
                         <span class="nb-muted">&middot; <?=$pqProtected?> of <?=$pqConnected?> connected peer<?=$pqConnected === 1 ? '' : 's'?> protected</span>
                     <?php endif; ?>
-                    <?php if ($pqByAccount): ?>
+                    <?php if ($pqRaise !== ''): ?>
+                        <?php $pqSaved = htmlspecialchars(Netbird\pqModeLabel($pqLocal)); ?>
                         <div class="nb-muted" style="font-size:0.9em;">
-                            Required by your NetBird account's minimum ML-KEM mode. This host's own setting is
-                            <?=htmlspecialchars(Netbird\pqModeLabel($pqLocal))?><?=str_starts_with($pqLocal, 'rosenpass-') ? ', and Rosenpass is inactive while ML-KEM runs' : ''?>.
+                            <?php if ($pqRaise === 'account'): ?>
+                                Required by your NetBird account's minimum ML-KEM mode. This host's own setting is <?=$pqSaved?>.
+                            <?php elseif ($pqRaise === 'unapplied'): ?>
+                                This host's saved setting is <?=$pqSaved?>, which hasn't taken effect yet. Disconnect,
+                                then Connect to apply it.
+                            <?php else: ?>
+                                Stricter than this host's saved setting (<?=$pqSaved?>). Either your NetBird account's
+                                minimum ML-KEM mode requires it, or the saved setting hasn't taken effect yet;
+                                Disconnect, then Connect to rule out the second.
+                            <?php endif; ?>
+                            <?php if (str_starts_with($pqLocal, 'rosenpass-')): ?>
+                                Rosenpass is inactive while ML-KEM runs.
+                            <?php endif; ?>
                         </div>
                     <?php endif; ?>
                     <?php if ($pqUnsupported): ?>
@@ -195,11 +210,21 @@ if ($daemonReady && !$status) {
                             none has completed a WireGuard handshake, so this host is carrying no peer
                             traffic. Strict <?=$pqName?> refuses peers that don't run it, and NetBird still
                             shows them as "Connected".
-                            <?php if ($pqByAccount): ?>
+                            <?php if ($pqName === 'Rosenpass'): ?>
+                                Set Post-Quantum Protection to <b>Rosenpass (permissive)</b> or <b>Off</b> on
+                                the Settings tab, or enable Rosenpass on the other peers.
+                            <?php elseif ($pqRaise === 'account'): ?>
                                 Lower the account's minimum ML-KEM mode, or enable ML-KEM on the other peers.
                             <?php else: ?>
-                                Set Post-Quantum Protection to <b><?=$pqName?> (permissive)</b> or <b>Off</b> on
-                                the Settings tab, or enable <?=$pqName?> on the other peers.
+                                <?php if ($pqRaise === ''): ?>
+                                    Set Post-Quantum Protection to <b>ML-KEM (permissive)</b> or <b>Off</b> on the
+                                    Settings tab, or enable ML-KEM on the other peers.
+                                <?php else: ?>
+                                    Disconnect, then Connect to apply the saved setting, or enable ML-KEM on the
+                                    other peers.
+                                <?php endif; ?>
+                                If your NetBird account requires strict ML-KEM, lower its minimum ML-KEM mode
+                                instead.
                             <?php endif; ?>
                         </div>
                     <?php endif; ?>

@@ -93,6 +93,7 @@ function nb_lock_or_busy()
             'type'    => 'warning',
             'title'   => 'NetBird busy',
             'message' => 'Another NetBird operation is in progress. Try again in a moment.',
+            'busy'    => true,
         ]);
     }
     return $lock;
@@ -416,6 +417,14 @@ switch ($action) {
             break;
         }
 
+        // Hold the apply lock while reading and writing netbird.cfg. The strict
+        // post-quantum guard (apply.sh and the watchdog) holds it while it may
+        // rewrite the post-quantum keys, so a save during its wait would
+        // otherwise be overwritten, leaving both mechanisms on. Released before
+        // apply.sh starts, since apply.sh takes the same lock.
+        $lock = nb_lock_or_busy();
+        if ($lock === false) { break; }
+
         $enable = (($_POST['ENABLE_NETBIRD'] ?? '1') === '0') ? '0' : '1';
         $log    = (string) ($_POST['LOG_LEVEL'] ?? 'info');
         if (!in_array($log, ['panic', 'fatal', 'error', 'warn', 'info', 'debug', 'trace'], true)) {
@@ -438,6 +447,7 @@ switch ($action) {
             if (!is_string($pq) || !in_array($pq, Netbird\PQ_MODES, true)) {
                 http_response_code(400);
                 echo json_encode(['type' => 'error', 'message' => 'Invalid post-quantum setting.']);
+                Netbird\nbUnlock($lock);
                 break;
             }
         } elseif (isset($_POST['ENABLE_ROSENPASS'])) {
@@ -462,6 +472,7 @@ switch ($action) {
                 'title'   => 'ML-KEM unavailable',
                 'message' => 'The installed NetBird does not support ML-KEM. Update NetBird, or choose another post-quantum option.',
             ]);
+            Netbird\nbUnlock($lock);
             break;
         }
         // This daemon environment override is reconciled against the running
@@ -471,6 +482,7 @@ switch ($action) {
         if (!in_array($lazy, ['auto', 'on', 'off'], true)) {
             http_response_code(400);
             echo json_encode(['type' => 'error', 'message' => 'Invalid lazy connections setting.']);
+            Netbird\nbUnlock($lock);
             break;
         }
         $globalCfg = ['ENABLE_NETBIRD' => $enable, 'LOG_LEVEL' => $log, 'ENABLE_SSH' => $ssh, 'MANAGE_DNS' => $dns, 'LAZY_CONNECTION' => $lazy] + Netbird\pqModeCfg($pq);
@@ -529,6 +541,7 @@ switch ($action) {
                     'title'   => 'Setup key required',
                     'message' => 'A setup key is required to register this profile. Generate one in your NetBird dashboard and paste it here.',
                 ]);
+                Netbird\nbUnlock($lock);
                 break;
             }
         }
@@ -536,13 +549,17 @@ switch ($action) {
         if (!Netbird\writeGlobalCfg($globalCfg)) {
             http_response_code(500);
             echo json_encode(['type' => 'error', 'message' => 'Could not write the NetBird global configuration.']);
+            Netbird\nbUnlock($lock);
             break;
         }
         if ($enable === '1' && !Netbird\writeProfileCfg($name, $creds)) {
             http_response_code(500);
             echo json_encode(['type' => 'error', 'message' => "Could not write profile '$name'."]);
+            Netbird\nbUnlock($lock);
             break;
         }
+
+        Netbird\nbUnlock($lock);
 
         // apply.sh (backgrounded; it takes the apply lock itself) stops the
         // daemon immediately when disabled. When enabled it selects the profile,

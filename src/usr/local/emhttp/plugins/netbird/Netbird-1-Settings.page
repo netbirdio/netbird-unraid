@@ -72,11 +72,13 @@ if ($editProf === '') {
 // never silently replaced.
 $mlkemOk     = Netbird\mlkemSupported();
 $mlkemOption = static fn (string $mode): string => ($mlkemOk || $pqMode === $mode) ? '' : 'disabled';
-// The account's minimum ML-KEM mode can run this host stricter than the choice
-// below; say so here, where the choice is made.
-$pqStatus    = $daemonReady ? Netbird\statusJson() : null;
-$pqInEffect  = $pqStatus ? Netbird\pqModeInEffect($pqStatus) : '';
-$pqByAccount = $pqInEffect !== '' && Netbird\mlkemRaisedByAccount($pqMode, $pqInEffect);
+// The daemon can run a stricter ML-KEM mode than the choice below: the
+// account's minimum requires it, or the choice hasn't taken effect yet. Say
+// which here, where the choice is made. The profile lookup only runs then.
+$pqStatus   = $daemonReady ? Netbird\statusJson() : null;
+$pqInEffect = $pqStatus ? Netbird\pqModeInEffect($pqStatus) : '';
+$pqRaise    = $pqInEffect !== '' && Netbird\mlkemStricter($pqInEffect, $pqMode)
+    ? Netbird\mlkemRaiseCause($pqMode, $pqInEffect, Netbird\mlkemStoredMode()) : '';
 
 // Credentials are stored per profile (profiles/<name>.cfg), not globally.
 $creds         = Netbird\readProfileCfg($editProf);
@@ -236,8 +238,12 @@ _(Post-Quantum Protection)_:
   <?php if (!$mlkemOk): ?>
   <br>ML-KEM needs NetBird 0.85 or later. The installed NetBird does not support it<?=str_starts_with($pqMode, 'mlkem-') ? ', so this host connects without post-quantum protection' : ''?>.
   <?php endif; ?>
-  <?php if ($pqByAccount): ?>
+  <?php if ($pqRaise === 'account'): ?>
   <br><b>Set by your NetBird account:</b> this host runs <?=htmlspecialchars(Netbird\pqModeLabel($pqInEffect))?> because the account's minimum ML-KEM mode requires it, whatever is chosen here.
+  <?php elseif ($pqRaise === 'unapplied'): ?>
+  <br><b>Not in effect yet:</b> this host still runs <?=htmlspecialchars(Netbird\pqModeLabel($pqInEffect))?> from an earlier setting. Disconnect, then Connect on the Status tab to apply the choice below.
+  <?php elseif ($pqRaise === 'unknown'): ?>
+  <br><b>Not in effect:</b> this host runs <?=htmlspecialchars(Netbird\pqModeLabel($pqInEffect))?>, stricter than the choice below. Either your NetBird account's minimum ML-KEM mode requires it, or the choice below hasn't taken effect yet; Disconnect, then Connect on the Status tab to rule out the second.
   <?php endif; ?>
   <?php if (str_starts_with($pqMode, 'rosenpass-')): ?>
   <br><b>Deprecated:</b> Rosenpass support may be removed in a future release. It continues to work; no action is needed for existing configurations.
@@ -363,6 +369,10 @@ function nbPostSettings(profile, data) {
             swal({ title: 'Applying…', text: resp.message || 'Applying NetBird settings…',
                    type: 'info', showConfirmButton: false });
             nbPollApply(profile, resp.since || 0, 48);
+        } else if (resp && resp.busy) {
+            // Nothing was saved. Stay on the page so the form keeps what was
+            // typed (a setup key, say) for another try.
+            swal({ title: resp.title || 'NetBird', text: resp.message, type: resp.type || 'warning' });
         } else if (resp && resp.message) {
             swal({ title: resp.title || 'NetBird', text: resp.message, type: resp.type || 'info' });
             setTimeout(function(){ nbReloadTo(resp && resp.profile); }, 1200);

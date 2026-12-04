@@ -27,8 +27,9 @@ temporary fake NetBird CLI. They cover unset timestamps in different timezones,
 handshake freshness and peer capability, malformed responses, persistent
 fallback, and a hung status process. They also cover the strict ML-KEM guard,
 its fallback when the account requires strict, Rosenpass standing down while
-ML-KEM runs, ML-KEM flag detection, and how the post-quantum choice is stored
-and read back from status. No host networking or real daemon is used.
+ML-KEM runs, ML-KEM flag detection, how the post-quantum choice is stored and
+read back from status, and telling an account's minimum ML-KEM mode from a
+saved choice that hasn't taken effect. No host networking or real daemon is used.
 
 Run the post-quantum integration tests in a disposable container:
 
@@ -44,7 +45,8 @@ container, with and without the ML-KEM `up` flags. They cover the `up`
 arguments built for Connect and profile switching, the real apply script's
 arguments for every choice, clearing inherited ML-KEM environment overrides,
 and the save endpoint's validation, refusal of ML-KEM on a NetBird without it,
-and compatibility with older forms. Do not run them on a live Unraid host.
+waiting for the apply lock so the strict guard can't overwrite a save, and
+compatibility with older forms. Do not run them on a live Unraid host.
 
 Run the CLI profile fallback tests in a disposable container:
 

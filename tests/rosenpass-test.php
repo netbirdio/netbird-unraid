@@ -249,12 +249,29 @@ check('gateway omits false ML-KEM fields', Netbird\pqModeInEffect(Netbird\mapGat
 ]]], 'default')), 'rosenpass-permissive');
 check('CLI status works the same way', Netbird\pqModeInEffect(json_decode(mlkemStatus([], false), true)), 'mlkem-permissive');
 check('nothing in effect', Netbird\pqModeInEffect(['quantumResistance' => false]), 'off');
-check('account raises off to ML-KEM', Netbird\mlkemRaisedByAccount('off', 'mlkem-permissive'), true);
-check('account raises Rosenpass to ML-KEM', Netbird\mlkemRaisedByAccount('rosenpass-strict', 'mlkem-permissive'), true);
-check('account raises permissive to strict', Netbird\mlkemRaisedByAccount('mlkem-permissive', 'mlkem-strict'), true);
-check('own strict is not raised', Netbird\mlkemRaisedByAccount('mlkem-strict', 'mlkem-strict'), false);
-check('own permissive is not raised', Netbird\mlkemRaisedByAccount('mlkem-permissive', 'mlkem-permissive'), false);
-check('Rosenpass in effect is never the account', Netbird\mlkemRaisedByAccount('off', 'rosenpass-strict'), false);
+// Why ML-KEM runs stricter than the saved choice: the live mode against the
+// saved choice and the mode stored in NetBird's profile (null: unreadable).
+foreach ([
+    'off raised by the account'               => ['off', 'mlkem-permissive', 'off', 'account'],
+    'Rosenpass raised by the account'         => ['rosenpass-strict', 'mlkem-permissive', 'off', 'account'],
+    'permissive raised to strict by account'  => ['mlkem-permissive', 'mlkem-strict', 'mlkem-permissive', 'account'],
+    'account raises past an unapplied choice' => ['off', 'mlkem-strict', 'mlkem-permissive', 'account'],
+    'saved permissive not applied yet'        => ['mlkem-permissive', 'mlkem-strict', 'mlkem-strict', 'unapplied'],
+    'saved off not applied yet'               => ['off', 'mlkem-permissive', 'mlkem-permissive', 'unapplied'],
+    'unreadable profile is unknown'           => ['mlkem-permissive', 'mlkem-strict', null, 'unknown'],
+    'own strict is not raised'                => ['mlkem-strict', 'mlkem-strict', 'mlkem-strict', ''],
+    'own permissive is not raised'            => ['mlkem-permissive', 'mlkem-permissive', null, ''],
+    'Rosenpass in effect is never raised'     => ['off', 'rosenpass-strict', 'off', ''],
+    'nothing in effect'                       => ['off', 'off', null, ''],
+] as $name => [$saved, $inEffect, $stored, $cause]) {
+    check($name, Netbird\mlkemRaiseCause($saved, $inEffect, $stored), $cause);
+}
+check('stricter compares ML-KEM only', [Netbird\mlkemStricter('mlkem-permissive', 'rosenpass-strict'),
+    Netbird\mlkemStricter('rosenpass-strict', 'off'), Netbird\mlkemStricter('mlkem-strict', 'mlkem-permissive')], [true, false, true]);
+check('GetConfig without ML-KEM fields is off', Netbird\pqModeFromConfig(['managementUrl' => 'https://api.netbird.io']), 'off');
+check('GetConfig permissive', Netbird\pqModeFromConfig(['pqMlkemEnabled' => true]), 'mlkem-permissive');
+check('GetConfig strict', Netbird\pqModeFromConfig(['pqMlkemEnabled' => true, 'pqMlkemStrict' => true]), 'mlkem-strict');
+check('GetConfig strict without enabled is off', Netbird\pqModeFromConfig(['pqMlkemStrict' => true]), 'off');
 
 echo "$checks checks, $failures failures\n";
 exit($failures > 0 ? 1 : 0);

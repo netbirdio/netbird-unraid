@@ -613,13 +613,68 @@ function pqModeInEffect(array $status): string
 }
 
 /**
- * Whether the account's minimum ML-KEM mode runs this host stricter than its
- * own setting. Management can raise the local mode but never lower it.
+ * Whether the ML-KEM mode in effect is stricter than $than (any of PQ_MODES;
+ * Rosenpass modes count as no ML-KEM).
  */
-function mlkemRaisedByAccount(string $local, string $inEffect): bool
+function mlkemStricter(string $inEffect, string $than): bool
 {
     $rank = ['mlkem-permissive' => 1, 'mlkem-strict' => 2];
-    return ($rank[$inEffect] ?? 0) > ($rank[$local] ?? 0);
+    return ($rank[$inEffect] ?? 0) > ($rank[$than] ?? 0);
+}
+
+/**
+ * The ML-KEM mode stored in a GetConfig response, as 'off', 'mlkem-permissive'
+ * or 'mlkem-strict'. protojson omits false fields.
+ *
+ * @param array<string,mixed> $config
+ */
+function pqModeFromConfig(array $config): string
+{
+    if (empty($config['pqMlkemEnabled'])) {
+        return 'off';
+    }
+    return empty($config['pqMlkemStrict']) ? 'mlkem-permissive' : 'mlkem-strict';
+}
+
+/**
+ * The ML-KEM mode stored in the daemon's active profile, or null when the JSON
+ * gateway can't answer. NetBird leaves its environment overrides out of this
+ * value (and rc.netbird clears them anyway), so it is what `up` last saved.
+ */
+function mlkemStoredMode(): ?string
+{
+    $active = apiCall('GetActiveProfile', [], 3);
+    if (!$active['ok']) {
+        return null;
+    }
+    $res = apiCall('GetConfig', [
+        'profileName' => (string) ($active['data']['profileName'] ?? ''),
+        'username'    => apiUsername(),
+    ], 3);
+    return $res['ok'] && is_array($res['data']) ? pqModeFromConfig($res['data']) : null;
+}
+
+/**
+ * Why the daemon runs a stricter ML-KEM mode than this host's saved choice:
+ *   ''          it doesn't.
+ *   'account'   it also runs stricter than the profile NetBird holds, and only
+ *               the account's minimum ML-KEM mode raises it past that.
+ *   'unapplied' the profile still holds the stricter mode, so the saved choice
+ *               hasn't taken effect yet.
+ *   'unknown'   the profile couldn't be read ($stored null).
+ * The daemon doesn't report the account minimum itself, so when the saved
+ * choice is already strict the plugin can't tell whether the account requires
+ * strict too.
+ */
+function mlkemRaiseCause(string $saved, string $inEffect, ?string $stored): string
+{
+    if (!mlkemStricter($inEffect, $saved)) {
+        return '';
+    }
+    if ($stored === null) {
+        return 'unknown';
+    }
+    return mlkemStricter($inEffect, $stored) ? 'account' : 'unapplied';
 }
 
 function pqModeLabel(string $mode): string

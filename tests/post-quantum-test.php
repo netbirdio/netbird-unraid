@@ -174,6 +174,21 @@ foreach (['bogus', 'mlkem', '$(touch /tmp/injected)', ['mlkem-strict']] as $inva
 }
 check('invalid input never evaluated', file_exists('/tmp/injected'), false);
 
+// A save waits for the apply lock: the strict guard holds it while it may
+// rewrite the post-quantum keys, and a save in that window must not be lost.
+writeCfg('mlkem-strict', '0');
+$before = file_get_contents(Netbird\CFG_FILE);
+$held = fopen(Netbird\LOCK_FILE, 'c');
+flock($held, LOCK_EX);
+[, $out] = run(['php', '-r', $save], ['NB_TEST_POST' => json_encode($basePost + ['PQ_MODE' => 'rosenpass-strict'])]);
+$busy = json_decode($out, true);
+check('save while the guard holds the lock is refused', [$busy['busy'] ?? null, $busy['title'] ?? null], [true, 'NetBird busy']);
+check('refused save leaves config untouched', file_get_contents(Netbird\CFG_FILE), $before);
+flock($held, LOCK_UN);
+fclose($held);
+[, $out] = run(['php', '-r', $save], ['NB_TEST_POST' => json_encode($basePost + ['PQ_MODE' => 'rosenpass-strict'])]);
+check('save goes through once the lock is free', [json_decode($out, true)['pending'] ?? null, saved()], [true, 'rosenpass-strict']);
+
 // A NetBird without ML-KEM can't be switched to it, but keeps a saved choice.
 writeCfg('off', '0');
 [, $out] = run(['php', '-r', $save], ['NB_TEST_MLKEM' => '0', 'NB_TEST_POST' => json_encode($basePost + ['PQ_MODE' => 'mlkem-permissive'])]);
