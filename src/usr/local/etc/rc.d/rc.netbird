@@ -68,6 +68,13 @@ start_netbird() {
         EXTRA_ARGS="$NETBIRD_CUSTOM_PARAMS"
     fi
 
+    # The ML-KEM post-quantum mode is a profile setting the plugin passes on
+    # `up`, but NetBird lets these daemon environment variables override it.
+    # Clear any inherited from custom-params.sh: the GUI owns this setting, and
+    # the strict-mode watchdog trusts it. NB_PQ_MLKEM_LOG_LEVEL is left alone
+    # for debugging.
+    unset NB_ENABLE_PQ_MLKEM NB_PQ_MLKEM_STRICT
+
     # Lazy connections are a daemon environment override, not an `up` flag.
     # Apply after custom-params.sh so the GUI owns this setting; auto must also
     # clear any inherited override to follow the management account setting.
@@ -174,14 +181,15 @@ start_netbird() {
             ( sleep 2; chmod 600 "$HTTPSOCKFILE" 2>/dev/null ) >/dev/null 2>&1 </dev/null 9>&- &
         fi
         # Boot and array start connect from the profile's persisted config, with
-        # no `up` here to hook, so strict Rosenpass would go unverified. Longer
-        # window than a warm reconnect: peers need time to re-establish. 9>&- so
-        # this doesn't inherit the rc lock descriptor.
+        # no `up` here to hook, so a strict post-quantum mode (Rosenpass or
+        # ML-KEM) would go unverified. Longer window than a warm reconnect: peers
+        # need time to re-establish. 9>&- so this doesn't inherit the rc lock
+        # descriptor.
         if [ -x /usr/local/emhttp/plugins/netbird/scripts/rosenpass-watchdog.sh ]; then
             ( /usr/local/emhttp/plugins/netbird/scripts/rosenpass-watchdog.sh 30 180 ) \
                 >/dev/null 2>&1 </dev/null 9>&- &
         else
-            log "WARN: rosenpass watchdog missing; a strict Rosenpass profile will come up unverified."
+            log "WARN: post-quantum watchdog missing; a strict profile will come up unverified."
         fi
         log "NetBird daemon socket is up."
         return 0

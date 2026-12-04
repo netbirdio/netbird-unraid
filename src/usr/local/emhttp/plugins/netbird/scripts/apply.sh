@@ -24,19 +24,20 @@
 # each other. Result of the run is written to RESULT_FILE for the UI to poll.
 
 . /usr/local/emhttp/plugins/netbird/include/log.sh 2>/dev/null || log() { echo "$*" ; }
-# Strict-Rosenpass safety net, shared with the watchdog the Connect / profile
-# switch / boot paths fire. If it's missing we refuse to arm strict at all (see
-# the ENABLE_ROSENPASS case below) rather than connect in the one mode that can
-# strand this host with nothing able to undo it.
+# Strict post-quantum safety net (Rosenpass and ML-KEM), shared with the
+# watchdog the Connect / profile switch / boot paths fire. If it's missing we
+# refuse to arm a strict mode at all (see the post-quantum flags below) rather
+# than connect in the one mode that can strand this host with nothing able to
+# undo it.
 RP_GUARD_OK=0
 if [ -r /usr/local/emhttp/plugins/netbird/include/rosenpass.sh ] \
     && [ -r /usr/local/emhttp/plugins/netbird/include/handshake.php ]; then
     . /usr/local/emhttp/plugins/netbird/include/rosenpass.sh
     RP_GUARD_OK=1
 else
-    log "WARN: Rosenpass verification files missing; strict Rosenpass will be downgraded to permissive."
-    rosenpass_guard() {
-        if [ "${ENABLE_ROSENPASS:-0}" = "1" ]; then
+    log "WARN: post-quantum verification files missing; strict modes will be downgraded to permissive."
+    pq_guard() {
+        if [ "${ENABLE_ROSENPASS:-0}" = "1" ] || [ "${ENABLE_PQ_MLKEM:-0}" = "strict" ]; then
             RP_GUARD_MSG="connected permissively; strict not armed because verification is unavailable"
         else
             RP_GUARD_MSG="connected"
@@ -251,10 +252,24 @@ UP_ARGS="up"
 # NetBird's built-in SSH server (host-wide global toggle from netbird.cfg).
 # Unraid is root-operated, so also permit root login (refused otherwise).
 [ "$ENABLE_SSH" = "1" ]  && UP_ARGS="$UP_ARGS --allow-server-ssh --enable-ssh-root"
-# Rosenpass post-quantum key exchange (host-wide global toggle from netbird.cfg).
-# "1" = on, "permissive" = on but still accept non-Rosenpass peers, else off.
-# Explicit booleans either way so toggling off actually disables it — NetBird
-# remembers the last flag value on the profile otherwise (same as --disable-dns).
+# Post-quantum protection (host-wide global choice from netbird.cfg). ML-KEM and
+# Rosenpass are mutually exclusive, and the Settings page stores one choice
+# across ENABLE_PQ_MLKEM ("0" | "permissive" | "strict") and ENABLE_ROSENPASS
+# ("0" | "permissive" | "1" = strict). Explicit booleans for every mechanism this
+# NetBird has, so switching one off or over actually takes effect: NetBird
+# remembers the last flag values on the profile otherwise (same as
+# --disable-dns), and a remembered ML-KEM would silently switch Rosenpass off.
+# ML-KEM flags only reach a NetBird that has them; `up` rejects unknown flags.
+MLKEM_OK=0
+"$NB" up --help 2>/dev/null | grep -q -- '--enable-pq-mlkem' && MLKEM_OK=1
+case "$ENABLE_PQ_MLKEM" in
+    permissive|strict) ENABLE_ROSENPASS=0 ;;
+    *)                 ENABLE_PQ_MLKEM=0 ;;
+esac
+if [ "$ENABLE_PQ_MLKEM" != "0" ] && [ "$MLKEM_OK" != "1" ]; then
+    log "WARN: ML-KEM is selected but this NetBird has no --enable-pq-mlkem; connecting without post-quantum protection."
+    ENABLE_PQ_MLKEM=0
+fi
 case "$ENABLE_ROSENPASS" in
     1)          if [ "$RP_GUARD_OK" = "1" ]; then
                     UP_ARGS="$UP_ARGS --enable-rosenpass=true --rosenpass-permissive=false"
@@ -265,6 +280,18 @@ case "$ENABLE_ROSENPASS" in
     permissive) UP_ARGS="$UP_ARGS --enable-rosenpass=true --rosenpass-permissive=true" ;;
     *)          UP_ARGS="$UP_ARGS --enable-rosenpass=false --rosenpass-permissive=false" ;;
 esac
+if [ "$MLKEM_OK" = "1" ]; then
+    case "$ENABLE_PQ_MLKEM" in
+        strict)     if [ "$RP_GUARD_OK" = "1" ]; then
+                        UP_ARGS="$UP_ARGS --enable-pq-mlkem=true --pq-mlkem-strict=true"
+                    else
+                        # No guard to recover a lockout, so don't create one.
+                        UP_ARGS="$UP_ARGS --enable-pq-mlkem=true --pq-mlkem-strict=false"
+                    fi ;;
+        permissive) UP_ARGS="$UP_ARGS --enable-pq-mlkem=true --pq-mlkem-strict=false" ;;
+        *)          UP_ARGS="$UP_ARGS --enable-pq-mlkem=false --pq-mlkem-strict=false" ;;
+    esac
+fi
 
 # Guard against a stale NetBird-managed /etc/resolv.conf surviving an ungraceful
 # shutdown (reboot, SIGKILL, array stop). If it points only at NetBird's own
@@ -322,7 +349,7 @@ echo "$OUT" >> /var/log/netbird-utils.log
 if [ "$RC" -eq 0 ]; then
     log "netbird up succeeded for profile '$PROFILE'."
     reload_nginx_when_wt0_ready
-    rosenpass_guard "$UP_ARGS"
+    pq_guard "$UP_ARGS"
     case $? in
         0) write_result true  "$RP_GUARD_MSG" ;;
         1) write_result true  "$RP_GUARD_MSG" ;;

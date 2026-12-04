@@ -25,6 +25,13 @@ const RESULT_FILE     = '/var/run/netbird-apply-result.json';
 // Credential keys stored per profile (the rest of netbird.cfg is daemon-global).
 const PROFILE_KEYS    = ['MANAGEMENT_URL', 'SETUP_KEY', 'HOSTNAME', 'PRESHARED_KEY'];
 
+// Post-quantum choices offered by the Settings page. The daemon runs at most one
+// mechanism (ML-KEM switches Rosenpass off), so the plugin stores one choice
+// across two netbird.cfg keys and never turns both on:
+//   ENABLE_PQ_MLKEM  "0" | "permissive" | "strict"
+//   ENABLE_ROSENPASS "0" | "permissive" | "1" (strict)
+const PQ_MODES        = ['off', 'mlkem-permissive', 'mlkem-strict', 'rosenpass-permissive', 'rosenpass-strict'];
+
 /**
  * Run a netbird CLI subcommand and return [exitCode, stdout].
  * When $timeoutSec > 0 the command is wrapped in timeout(1) so a hung call
@@ -269,6 +276,10 @@ function mapGatewayStatus(array $resp, string $profileName): array
         'usesKernelInterface'         => !empty($local['kernelInterface']),
         'quantumResistance'           => !empty($local['rosenpassEnabled']),
         'quantumResistancePermissive' => !empty($local['rosenpassPermissive']),
+        // The ML-KEM mode in effect: while connected, the local setting raised to
+        // the account's minimum. Same names as `status --json`.
+        'mlkemEnabled'          => !empty($local['mlkemEnabled']),
+        'mlkemStrict'           => !empty($local['mlkemStrict']),
         'networks'              => $local['networks'] ?? [],
         'lazyConnectionEnabled' => !empty($fs['lazyConnectionEnabled']),
         'forwardingRules'       => (int) pbGet($fs, ['NumberOfForwardingRules', 'numberOfForwardingRules'], 0),
@@ -308,6 +319,21 @@ function cliVersion(): string
         $ver = $rc === 0 ? trim(explode("\n", $out)[0]) : '';
     }
     return $ver;
+}
+
+/**
+ * Whether the installed netbird binary has the ML-KEM `up` flags. Checked by
+ * flag rather than version, so a build without them never receives an `up`
+ * it would reject. Purely local (no daemon round-trip); cached for the request.
+ */
+function mlkemSupported(): bool
+{
+    static $supported = null;
+    if ($supported === null) {
+        [$rc, $out] = nb(['up', '--help'], 3);
+        $supported = $rc === 0 && str_contains($out, '--enable-pq-mlkem');
+    }
+    return $supported;
 }
 
 /**
@@ -530,6 +556,81 @@ function readCfg(): array
         return parse_ini_file(CFG_FILE) ?: [];
     }
     return parse_plugin_cfg(PLUGIN) ?: [];
+}
+
+/**
+ * The post-quantum choice stored in netbird.cfg, as one of PQ_MODES. ML-KEM wins
+ * if a hand-edited file turns both on, matching the daemon.
+ *
+ * @param array<string,mixed> $cfg
+ */
+function pqMode(array $cfg): string
+{
+    $mlkem = (string) ($cfg['ENABLE_PQ_MLKEM'] ?? '0');
+    if ($mlkem === 'permissive' || $mlkem === 'strict') {
+        return 'mlkem-' . $mlkem;
+    }
+    return match ((string) ($cfg['ENABLE_ROSENPASS'] ?? '0')) {
+        '1'          => 'rosenpass-strict',
+        'permissive' => 'rosenpass-permissive',
+        default      => 'off',
+    };
+}
+
+/**
+ * The netbird.cfg values that store a post-quantum choice. Every choice writes
+ * both keys, so picking one mechanism always turns the other off.
+ *
+ * @return array{ENABLE_PQ_MLKEM:string,ENABLE_ROSENPASS:string}
+ */
+function pqModeCfg(string $mode): array
+{
+    return match ($mode) {
+        'mlkem-permissive'     => ['ENABLE_PQ_MLKEM' => 'permissive', 'ENABLE_ROSENPASS' => '0'],
+        'mlkem-strict'         => ['ENABLE_PQ_MLKEM' => 'strict',     'ENABLE_ROSENPASS' => '0'],
+        'rosenpass-permissive' => ['ENABLE_PQ_MLKEM' => '0',          'ENABLE_ROSENPASS' => 'permissive'],
+        'rosenpass-strict'     => ['ENABLE_PQ_MLKEM' => '0',          'ENABLE_ROSENPASS' => '1'],
+        default                => ['ENABLE_PQ_MLKEM' => '0',          'ENABLE_ROSENPASS' => '0'],
+    };
+}
+
+/**
+ * The post-quantum mechanism the daemon runs, from status, as one of PQ_MODES.
+ * ML-KEM first: when it runs, the daemon switches Rosenpass off even though
+ * status still echoes the Rosenpass setting.
+ *
+ * @param array<string,mixed> $status
+ */
+function pqModeInEffect(array $status): string
+{
+    if (!empty($status['mlkemEnabled'])) {
+        return !empty($status['mlkemStrict']) ? 'mlkem-strict' : 'mlkem-permissive';
+    }
+    if (!empty($status['quantumResistance'])) {
+        return !empty($status['quantumResistancePermissive']) ? 'rosenpass-permissive' : 'rosenpass-strict';
+    }
+    return 'off';
+}
+
+/**
+ * Whether the account's minimum ML-KEM mode runs this host stricter than its
+ * own setting. Management can raise the local mode but never lower it.
+ */
+function mlkemRaisedByAccount(string $local, string $inEffect): bool
+{
+    $rank = ['mlkem-permissive' => 1, 'mlkem-strict' => 2];
+    return ($rank[$inEffect] ?? 0) > ($rank[$local] ?? 0);
+}
+
+function pqModeLabel(string $mode): string
+{
+    return match ($mode) {
+        'mlkem-permissive'     => 'ML-KEM (permissive)',
+        'mlkem-strict'         => 'ML-KEM (strict)',
+        'rosenpass-permissive' => 'Rosenpass (permissive)',
+        'rosenpass-strict'     => 'Rosenpass (strict)',
+        default                => 'Off',
+    };
 }
 
 /**

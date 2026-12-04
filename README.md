@@ -60,6 +60,21 @@ A few NetBird behaviors are worth knowing when editing a profile:
   dashboard until you delete it there.
 - A **pre-shared key can be set or changed but not cleared** from the UI.
   Removing it requires erasing the profile and setting it up again.
+- **Post-Quantum Protection** offers ML-KEM (experimental, NetBird 0.85 or
+  later) and the deprecated Rosenpass, each in permissive or strict mode.
+  NetBird runs one mechanism at a time, so the setting is a single choice for
+  this host across all profiles. Both ends of a link need the same mechanism.
+  A minimum ML-KEM mode set for the whole NetBird account overrides a lower
+  choice here; the Settings and Status tabs say when that happens. The plugin
+  passes the choice as `netbird up` flags and clears `NB_ENABLE_PQ_MLKEM` and
+  `NB_PQ_MLKEM_STRICT` from the daemon environment, including values inherited
+  from `custom-params.sh`, so they can't override it. `NB_PQ_MLKEM_LOG_LEVEL`
+  is left alone for debugging.
+- In either **strict** mode, peers that don't run the same mechanism lose this
+  host while NetBird still shows them as connected. If peers connect but none
+  completes a post-quantum handshake within 30 seconds (3 minutes after a
+  boot), the plugin switches this host back to permissive. It cannot lower a
+  strict ML-KEM mode the account requires.
 - **Rosenpass is deprecated** and support may be removed in a future release.
   It continues to work; no action is needed for existing configurations.
   See the [upstream deprecation notice](https://github.com/netbirdio/netbird/pull/8372).

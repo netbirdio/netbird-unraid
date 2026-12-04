@@ -33,7 +33,12 @@ case "$1" in
         fi
         ;;
     down) exit 0 ;;
-    up) cp "$NB_TEST_AFTER_UP" "$NB_TEST_STATUS" ;;
+    up)
+        if [ "$2" = --help ]; then
+            [ "${NB_TEST_MLKEM:-1}" = 1 ] && echo '      --enable-pq-mlkem   [Experimental] Enable the ML-KEM post-quantum key exchange.'
+            exit 0
+        fi
+        cp "$NB_TEST_AFTER_UP" "$NB_TEST_STATUS" ;;
     *) exit 1 ;;
 esac
 SH
@@ -70,17 +75,32 @@ function status(array $peers, bool $permissive = false): string
     ], JSON_THROW_ON_ERROR);
 }
 
-function runGuard(string $status, string $function = 'rosenpass_commit_confirm', array $extraEnv = []): array
+// Status with ML-KEM in effect. NetBird reports Rosenpass off then, and marks a
+// peer's "quantumResistance" once a handshake completes under its ML-KEM key.
+function mlkemStatus(array $peers, bool $strict = true): string
+{
+    return json_encode([
+        'quantumResistance' => false,
+        'quantumResistancePermissive' => false,
+        'mlkemEnabled' => true,
+        'mlkemStrict' => $strict,
+        'peers' => ['total' => count($peers), 'details' => $peers],
+    ], JSON_THROW_ON_ERROR);
+}
+
+function runGuard(string $status, string $function = 'rosenpass_commit_confirm', array $extraEnv = [],
+    string $cfg = "ENABLE_NETBIRD=\"1\"\nENABLE_ROSENPASS=\"1\"\n"): array
 {
     global $tmp, $plugin;
     file_put_contents($tmp . '/status.json', $status);
     file_put_contents($tmp . '/after-up.json', $extraEnv['NB_TEST_UP_STATUS'] ?? status([peer()], true));
     file_put_contents($tmp . '/calls', '');
-    file_put_contents($tmp . '/netbird.cfg', "ENABLE_NETBIRD=\"1\"\nENABLE_ROSENPASS=\"1\"\n");
+    file_put_contents($tmp . '/netbird.cfg', $cfg);
     $env = array_merge(getenv(), [
         'NB' => $tmp . '/netbird',
         'GLOBAL_CFG' => $tmp . '/netbird.cfg',
         'ENABLE_ROSENPASS' => '1',
+        'ENABLE_PQ_MLKEM' => '0',
         'RP_CONFIRM_WINDOW' => '0',
         'NB_TEST_STATUS' => $tmp . '/status.json',
         'NB_TEST_AFTER_UP' => $tmp . '/after-up.json',
@@ -158,6 +178,83 @@ check('gateway preserves peer Rosenpass support for UI health', Netbird\hasRosen
 check('UI flags an unset handshake even on a Rosenpass peer', Netbird\hasRosenpassHandshake(peer([
     'lastWireguardHandshake' => '0000-12-31T16:07:02-07:52',
 ])), false);
+
+// Strict ML-KEM shares the census and the guard's revert-and-verify shape.
+$mlkemEnv = ['ENABLE_ROSENPASS' => '0', 'ENABLE_PQ_MLKEM' => 'strict'];
+$mlkemCfg = "ENABLE_NETBIRD=\"1\"\nENABLE_ROSENPASS=\"0\"\nENABLE_PQ_MLKEM=\"strict\"\n";
+$mlkemArgs = 'up --enable-rosenpass=false --rosenpass-permissive=false --enable-pq-mlkem=true --pq-mlkem-strict=true';
+$guardCall = 'pq_guard "$NB_TEST_ARGS"; rc=$?; printf %s "$RP_GUARD_MSG"; exit $rc';
+$unprotected = mlkemStatus([peer(['quantumResistance' => false])]);
+
+check('census counts ML-KEM peers', runGuard(mlkemStatus([peer()]), 'rosenpass_commit_confirm', $mlkemEnv, $mlkemCfg)[0], 0);
+[$rc, $cfg, $calls] = runGuard(mlkemStatus([peer()]), $guardCall, $mlkemEnv + ['NB_TEST_ARGS' => $mlkemArgs], $mlkemCfg);
+check('healthy ML-KEM peer keeps strict', $rc, 0);
+check('healthy ML-KEM peer keeps configuration', $cfg, $mlkemCfg);
+check('healthy ML-KEM peer is not reconnected', $calls, "status --json\n");
+
+[$rc, $cfg, $calls, , $msg] = runGuard($unprotected, $guardCall,
+    $mlkemEnv + ['NB_TEST_ARGS' => $mlkemArgs, 'NB_TEST_UP_STATUS' => mlkemStatus([peer()], false)], $mlkemCfg);
+check('unprotected ML-KEM peers trigger fallback', $rc, 1);
+check('ML-KEM fallback is saved', $cfg, "ENABLE_NETBIRD=\"1\"\nENABLE_ROSENPASS=\"0\"\nENABLE_PQ_MLKEM=\"permissive\"\n");
+$permissiveUp = "up --enable-rosenpass=false --rosenpass-permissive=false --enable-pq-mlkem=true --pq-mlkem-strict=false\n";
+check('ML-KEM fallback disconnects before changing mode',
+    str_contains($calls, "down\n") && strpos($calls, "down\n") < strpos($calls, $permissiveUp), true);
+check('ML-KEM fallback reports the revert', $msg, 'strict ML-KEM unverified (no ML-KEM peer has a recent handshake); reverted to permissive');
+
+[$rc, , $calls] = runGuard($unprotected, $guardCall, $mlkemEnv + ['NB_TEST_UP_STATUS' => mlkemStatus([peer()], false)], $mlkemCfg);
+check('watchdog fallback without up arguments', $rc, 1);
+check('watchdog fallback only lowers ML-KEM', str_contains($calls, "up --enable-pq-mlkem=true --pq-mlkem-strict=false\n"), true);
+
+[$rc, , , , $msg] = runGuard($unprotected, $guardCall,
+    $mlkemEnv + ['NB_TEST_ARGS' => $mlkemArgs, 'NB_TEST_UP_STATUS' => mlkemStatus([peer(['quantumResistance' => false])], true)], $mlkemCfg);
+check('strict ML-KEM required by the account is a failure', $rc, 2);
+check('account-required strict is explained', str_contains($msg, 'the account may require strict'), true);
+
+[$rc, $cfg] = runGuard($unprotected, $guardCall, $mlkemEnv + ['NB_TEST_UP_STATUS' => mlkemStatus([peer()], false)], 'ENABLE_NETBIRD="1"');
+check('fallback appends a missing key', $rc, 1);
+check('fallback keeps the last line intact', $cfg, "ENABLE_NETBIRD=\"1\"\nENABLE_PQ_MLKEM=\"permissive\"\n");
+
+[$rc, , $calls] = runGuard($unprotected, $guardCall, ['ENABLE_ROSENPASS' => '0', 'ENABLE_PQ_MLKEM' => 'permissive']);
+check('permissive ML-KEM needs no guard', [$rc, $calls], [0, '']);
+[$rc, , $calls] = runGuard($unprotected, $guardCall, ['ENABLE_ROSENPASS' => '1', 'ENABLE_PQ_MLKEM' => 'permissive']);
+check('ML-KEM wins over a hand-edited Rosenpass strict', [$rc, $calls], [0, '']);
+
+// The account's minimum ML-KEM mode switches Rosenpass off; strict Rosenpass is
+// then inactive and must not be rewritten.
+[$rc, $cfg, $calls, , $msg] = runGuard(mlkemStatus([peer(['quantumResistance' => false])], false), $guardCall);
+check('Rosenpass guard stands down while ML-KEM runs', $rc, 0);
+check('Rosenpass setting survives ML-KEM from the account', $cfg, "ENABLE_NETBIRD=\"1\"\nENABLE_ROSENPASS=\"1\"\n");
+check('Rosenpass guard does not reconnect under ML-KEM', str_contains($calls, 'down'), false);
+check('Rosenpass stand-down is explained', str_contains($msg, 'Rosenpass is inactive because ML-KEM is in effect'), true);
+
+check('ML-KEM flag detected', runGuard(status([]), 'nb_mlkem_supported')[0], 0);
+check('missing ML-KEM flag detected', runGuard(status([]), 'nb_mlkem_supported', ['NB_TEST_MLKEM' => '0'])[0], 1);
+
+// Settings storage and status interpretation.
+foreach (Netbird\PQ_MODES as $mode) {
+    check("$mode round-trips through netbird.cfg", Netbird\pqMode(Netbird\pqModeCfg($mode)), $mode);
+}
+check('legacy config without ML-KEM key', Netbird\pqMode(['ENABLE_ROSENPASS' => 'permissive']), 'rosenpass-permissive');
+check('hand-edited config with both on prefers ML-KEM', Netbird\pqMode(['ENABLE_PQ_MLKEM' => 'strict', 'ENABLE_ROSENPASS' => '1']), 'mlkem-strict');
+check('unknown values mean off', Netbird\pqMode(['ENABLE_PQ_MLKEM' => 'yes', 'ENABLE_ROSENPASS' => 'true']), 'off');
+check('unknown choice stores off', Netbird\pqModeCfg('bogus'), ['ENABLE_PQ_MLKEM' => '0', 'ENABLE_ROSENPASS' => '0']);
+
+$mapped = Netbird\mapGatewayStatus(['fullStatus' => ['localPeerState' => [
+    'rosenpassEnabled' => true, 'mlkemEnabled' => true, 'mlkemStrict' => true,
+]]], 'default');
+check('gateway maps the ML-KEM mode in effect', [$mapped['mlkemEnabled'], $mapped['mlkemStrict']], [true, true]);
+check('ML-KEM in effect wins over the Rosenpass setting', Netbird\pqModeInEffect($mapped), 'mlkem-strict');
+check('gateway omits false ML-KEM fields', Netbird\pqModeInEffect(Netbird\mapGatewayStatus(['fullStatus' => ['localPeerState' => [
+    'rosenpassEnabled' => true, 'rosenpassPermissive' => true,
+]]], 'default')), 'rosenpass-permissive');
+check('CLI status works the same way', Netbird\pqModeInEffect(json_decode(mlkemStatus([], false), true)), 'mlkem-permissive');
+check('nothing in effect', Netbird\pqModeInEffect(['quantumResistance' => false]), 'off');
+check('account raises off to ML-KEM', Netbird\mlkemRaisedByAccount('off', 'mlkem-permissive'), true);
+check('account raises Rosenpass to ML-KEM', Netbird\mlkemRaisedByAccount('rosenpass-strict', 'mlkem-permissive'), true);
+check('account raises permissive to strict', Netbird\mlkemRaisedByAccount('mlkem-permissive', 'mlkem-strict'), true);
+check('own strict is not raised', Netbird\mlkemRaisedByAccount('mlkem-strict', 'mlkem-strict'), false);
+check('own permissive is not raised', Netbird\mlkemRaisedByAccount('mlkem-permissive', 'mlkem-permissive'), false);
+check('Rosenpass in effect is never the account', Netbird\mlkemRaisedByAccount('off', 'rosenpass-strict'), false);
 
 echo "$checks checks, $failures failures\n";
 exit($failures > 0 ? 1 : 0);

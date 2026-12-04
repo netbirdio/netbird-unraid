@@ -13,26 +13,35 @@ $status    = $daemonReady ? Netbird\statusJson() : null;
 // Whether the plugin lets NetBird manage host DNS (MANAGE_DNS, default on).
 $manageDns = ($cfg['MANAGE_DNS'] ?? '1') === '1';
 
-// Rosenpass health. The exchange is negotiated pairwise, so a peer running it in
-// strict mode refuses the WireGuard handshake with peers that don't -- while
-// NetBird still reports those peers as "Connected". That leaves a live-looking
-// tunnel carrying nothing, which is invisible unless we say so, and it can
-// strand a headless host (the setting persists on flash across reboots). Flag
-// the signature: Rosenpass strict, peers connected, no recent Rosenpass handshake.
-$rpEnabled    = !empty($status['quantumResistance']);
-$rpPermissive = !empty($status['quantumResistancePermissive']);
-$rpConnected  = 0;
-$rpHandshaken = 0;
-foreach (($status['peers']['details'] ?? []) as $rpPeer) {
-    if (($rpPeer['status'] ?? '') !== 'Connected') {
+// Post-quantum health. Protection is negotiated pairwise, so a peer running a
+// strict mode refuses traffic with peers that don't run the same mechanism --
+// while NetBird still reports those peers as "Connected". That leaves a
+// live-looking tunnel carrying nothing, which is invisible unless we say so, and
+// it can strand a headless host (the setting persists on flash across reboots).
+// Flag the signature: a strict mode, peers connected, no recent post-quantum
+// handshake. The mechanism comes from status, not the saved setting: the
+// account's minimum ML-KEM mode can raise it, and ML-KEM switches Rosenpass off.
+$pqLocal      = Netbird\pqMode($cfg);
+$pqInEffect   = $status ? Netbird\pqModeInEffect($status) : 'off';
+$pqByAccount  = Netbird\mlkemRaisedByAccount($pqLocal, $pqInEffect);
+$pqConnected  = 0;
+$pqProtected  = 0;
+$pqHandshaken = 0;
+foreach (($status['peers']['details'] ?? []) as $pqPeer) {
+    if (($pqPeer['status'] ?? '') !== 'Connected') {
         continue;
     }
-    $rpConnected++;
-    if (Netbird\hasRosenpassHandshake($rpPeer)) {
-        $rpHandshaken++;
+    $pqConnected++;
+    if (!empty($pqPeer['quantumResistance'])) {
+        $pqProtected++;
+    }
+    if (Netbird\hasRosenpassHandshake($pqPeer)) {
+        $pqHandshaken++;
     }
 }
-$rpStalled = $rpEnabled && !$rpPermissive && $rpConnected > 0 && $rpHandshaken === 0;
+$pqStalled = str_ends_with($pqInEffect, '-strict') && $pqConnected > 0 && $pqHandshaken === 0;
+// ML-KEM chosen, but this NetBird can't run it (only after a downgrade).
+$pqUnsupported = $status && str_starts_with($pqLocal, 'mlkem-') && $pqInEffect === 'off' && !Netbird\mlkemSupported();
 
 // The host's live resolver, so issue #2 ("NetBird took over my DNS") is visible
 // at a glance: when management is on, NetBird rewrites this to point at its own
@@ -158,19 +167,40 @@ if ($daemonReady && !$status) {
             </div>
             <div>WireGuard interface</div>
             <div><?=!empty($status['usesKernelInterface']) ? 'Kernel module' : 'Userspace (wireguard-go)'?></div>
-            <?php if ($rpEnabled): ?>
-                <div>Rosenpass</div>
+            <?php if ($pqInEffect !== 'off' || $pqLocal !== 'off'): ?>
+                <div>Post-quantum</div>
                 <div>
-                    <span class="<?=$rpStalled ? 'nb-bad' : 'nb-ok'?>">
-                        Enabled<?=$rpPermissive ? ' (permissive)' : ' (strict)'?>
+                    <span class="<?=$pqStalled ? 'nb-bad' : ($pqInEffect === 'off' ? 'nb-muted' : 'nb-ok')?>">
+                        <?=htmlspecialchars(Netbird\pqModeLabel($pqInEffect))?>
                     </span>
-                    <?php if ($rpStalled): ?>
+                    <?php if ($pqInEffect !== 'off' && $pqConnected > 0): ?>
+                        <span class="nb-muted">&middot; <?=$pqProtected?> of <?=$pqConnected?> connected peer<?=$pqConnected === 1 ? '' : 's'?> protected</span>
+                    <?php endif; ?>
+                    <?php if ($pqByAccount): ?>
+                        <div class="nb-muted" style="font-size:0.9em;">
+                            Required by your NetBird account's minimum ML-KEM mode. This host's own setting is
+                            <?=htmlspecialchars(Netbird\pqModeLabel($pqLocal))?><?=str_starts_with($pqLocal, 'rosenpass-') ? ', and Rosenpass is inactive while ML-KEM runs' : ''?>.
+                        </div>
+                    <?php endif; ?>
+                    <?php if ($pqUnsupported): ?>
+                        <div class="nb-warn" style="font-size:0.9em;">
+                            ML-KEM is selected on the Settings tab, but the installed NetBird does not support
+                            it, so this host connects without post-quantum protection.
+                        </div>
+                    <?php endif; ?>
+                    <?php if ($pqStalled): ?>
+                        <?php $pqName = str_starts_with($pqInEffect, 'mlkem-') ? 'ML-KEM' : 'Rosenpass'; ?>
                         <div class="nb-bad" style="font-size:0.9em;">
-                            <?=$rpConnected?> peer<?=$rpConnected === 1 ? '' : 's'?> report as connected but
+                            <?=$pqConnected?> peer<?=$pqConnected === 1 ? '' : 's'?> report as connected but
                             none has completed a WireGuard handshake, so this host is carrying no peer
-                            traffic. Strict Rosenpass refuses peers that don't run it, and NetBird still
-                            shows them as "Connected". Set Rosenpass to <b>Yes (permissive)</b> or
-                            <b>No</b> on the Settings tab, or enable Rosenpass on the other peers.
+                            traffic. Strict <?=$pqName?> refuses peers that don't run it, and NetBird still
+                            shows them as "Connected".
+                            <?php if ($pqByAccount): ?>
+                                Lower the account's minimum ML-KEM mode, or enable ML-KEM on the other peers.
+                            <?php else: ?>
+                                Set Post-Quantum Protection to <b><?=$pqName?> (permissive)</b> or <b>Off</b> on
+                                the Settings tab, or enable <?=$pqName?> on the other peers.
+                            <?php endif; ?>
                         </div>
                     <?php endif; ?>
                 </div>
