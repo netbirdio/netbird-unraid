@@ -1,10 +1,10 @@
 #!/bin/sh
-# Shared strict-Rosenpass safety net.
+# Shared strict post-quantum safety net, for strict Rosenpass and strict ML-KEM.
 #
 # Sourced by apply.sh and by scripts/rosenpass-watchdog.sh, so every path that
-# can bring a profile up while strict is armed gets the same verification
+# can bring a profile up while a strict mode is armed gets the same verification
 # instead of only the Settings save path. Callers need $NB, $GLOBAL_CFG,
-# $ENABLE_ROSENPASS and a log() function.
+# $ENABLE_ROSENPASS, $ENABLE_PQ_MLKEM and a log() function, and call pq_guard.
 
 # CLI timestamps use the host timezone, even for Go's zero time. Parse JSON
 # and dates instead of matching the UTC sentinel's literal date prefix.
@@ -13,29 +13,47 @@ nb_handshake_stats() {
     printf '%s\n' "$_hs_out" | php /usr/local/emhttp/plugins/netbird/include/handshake.php 2>/dev/null
 }
 
-# Write permissive, then read it back: a failed sed or read-only /boot must not
-# be reported as a durable revert.
-nb_persist_rosenpass_permissive() {
-    if grep -q '^ENABLE_ROSENPASS=' "$GLOBAL_CFG" 2>/dev/null; then
-        sed -i 's/^ENABLE_ROSENPASS=.*/ENABLE_ROSENPASS="permissive"/' "$GLOBAL_CFG" || return 1
+# Write $1="$2" to netbird.cfg, then read it back: a failed sed or read-only
+# /boot must not be reported as a durable revert. Keys and values are literals.
+nb_persist_cfg_value() {
+    if grep -q "^$1=" "$GLOBAL_CFG" 2>/dev/null; then
+        sed -i "s/^$1=.*/$1=\"$2\"/" "$GLOBAL_CFG" || return 1
     else
         # Without a trailing newline the key would glue onto the last line.
         if [ -s "$GLOBAL_CFG" ] && [ -n "$(tail -c 1 "$GLOBAL_CFG")" ]; then
             printf '\n' >> "$GLOBAL_CFG" || return 1
         fi
-        printf 'ENABLE_ROSENPASS="permissive"\n' >> "$GLOBAL_CFG" || return 1
+        printf '%s="%s"\n' "$1" "$2" >> "$GLOBAL_CFG" || return 1
     fi
-    grep -q '^ENABLE_ROSENPASS="permissive"$' "$GLOBAL_CFG" 2>/dev/null
+    grep -q "^$1=\"$2\"\$" "$GLOBAL_CFG" 2>/dev/null
+}
+
+nb_persist_rosenpass_permissive() {
+    nb_persist_cfg_value ENABLE_ROSENPASS permissive
+}
+
+# Ask the live daemon one yes/no question through handshake.php: "permissive"
+# (Rosenpass permissive), "mlkem" (ML-KEM in effect) or "mlkem-permissive".
+# Unreadable status answers no.
+nb_live_status_is() {
+    _hs_out=$(timeout -k 1 3 "$NB" status --json 2>/dev/null) || return 1
+    printf '%s\n' "$_hs_out" | php /usr/local/emhttp/plugins/netbird/include/handshake.php "$1" 2>/dev/null
 }
 
 nb_live_rosenpass_permissive() {
-    _hs_out=$(timeout -k 1 3 "$NB" status --json 2>/dev/null) || return 1
-    printf '%s\n' "$_hs_out" | php /usr/local/emhttp/plugins/netbird/include/handshake.php permissive 2>/dev/null
+    nb_live_status_is permissive
 }
 
-# Commit-confirm for strict Rosenpass, like a router's "reload in 5": strict
-# refuses peers that don't run it and the setting survives a reboot, so prove the
-# data plane works before leaving it armed. 0 = keep strict (a handshake landed,
+# Whether this NetBird has the ML-KEM `up` flags; `up` rejects unknown flags.
+nb_mlkem_supported() {
+    "$NB" up --help 2>/dev/null | grep -q -- '--enable-pq-mlkem'
+}
+
+# Commit-confirm for a strict mode, like a router's "reload in 5": strict
+# refuses peers that don't run the same mechanism and the setting survives a
+# reboot, so prove the data plane works before leaving it armed. The census
+# counts peers whose "quantumResistance" is set, which covers Rosenpass and
+# ML-KEM alike, so both guards share it. 0 = keep strict (a handshake landed,
 # or no peers for the whole window), 1 = peers but no handshake, 2 = status
 # unreadable. Non-zero reverts; "unknown" must not read as "fine". Zero peers is
 # only believed if it holds all window, since the list is empty just after `up`.
@@ -80,6 +98,14 @@ rosenpass_guard() {
     rosenpass_commit_confirm
     _rp_rc=$?
     [ "$_rp_rc" -eq 0 ] && return 0
+    # ML-KEM switches Rosenpass off whenever it runs, which the account's
+    # minimum ML-KEM mode can force. Strict Rosenpass then strands nothing, and
+    # a revert would only rewrite the saved choice.
+    if nb_live_status_is mlkem; then
+        log "Strict Rosenpass is inactive: ML-KEM is in effect, likely required by the account; leaving the setting alone."
+        RP_GUARD_MSG="connected; Rosenpass is inactive because ML-KEM is in effect (likely required by the account)"
+        return 0
+    fi
     if [ "$_rp_rc" -eq 1 ]; then
         _rp_why="no Rosenpass peer has a recent handshake"
     else
@@ -115,4 +141,62 @@ rosenpass_guard() {
     log "Reconnected with permissive Rosenpass."
     RP_GUARD_MSG="strict Rosenpass unverified ($_rp_why); reverted to permissive"
     return 1
+}
+
+# The same safety net for strict ML-KEM, with the same return codes and
+# RP_GUARD_MSG. A revert can only lower this host's own setting: when the
+# account's minimum ML-KEM mode is strict the daemon stays strict, and that is
+# reported as a failure rather than hidden.
+mlkem_guard() {
+    RP_GUARD_MSG="connected"
+    [ "${ENABLE_PQ_MLKEM:-0}" = "strict" ] || return 0
+
+    rosenpass_commit_confirm
+    _pq_rc=$?
+    [ "$_pq_rc" -eq 0 ] && return 0
+    if [ "$_pq_rc" -eq 1 ]; then
+        _pq_why="no ML-KEM peer has a recent handshake"
+    else
+        _pq_why="peer status was unreadable"
+    fi
+    log "Strict ML-KEM: $_pq_why within ${RP_CONFIRM_WINDOW:-30}s; reverting to permissive."
+
+    # Persist the safer value first so a reboot can't re-arm the lockout.
+    if ! nb_persist_cfg_value ENABLE_PQ_MLKEM permissive; then
+        log "ERROR: could not write ENABLE_PQ_MLKEM=permissive to $GLOBAL_CFG; strict stays armed for the next boot."
+        RP_GUARD_MSG="strict ML-KEM unverified ($_pq_why) and the permissive fallback could not be saved"
+        return 2
+    fi
+
+    _pq_args="${1:-up --enable-pq-mlkem=true --pq-mlkem-strict=false}"
+    _pq_args=$(printf '%s' "$_pq_args" | sed 's/--pq-mlkem-strict=true/--pq-mlkem-strict=false/')
+    # `down` first: `up` on a live profile is a no-op (see 'reconnect').
+    if ! timeout -k 1 30 "$NB" down >/dev/null 2>&1; then
+        log "WARN: netbird down failed before the permissive retry; the following up may be a no-op."
+    fi
+    _pq_out=$(timeout -k 1 90 "$NB" $_pq_args 2>&1)
+    _pq_up=$?
+    if [ "$_pq_up" -ne 0 ]; then
+        log "Permissive ML-KEM reconnect failed (rc=$_pq_up): $_pq_out"
+        RP_GUARD_MSG="strict ML-KEM unverified ($_pq_why); permissive retry failed (rc=$_pq_up)"
+        return 2
+    fi
+    if ! nb_live_status_is mlkem-permissive; then
+        log "Permissive reconnect returned success but ML-KEM permissive is not in effect; the account's minimum ML-KEM mode may require strict."
+        RP_GUARD_MSG="strict ML-KEM unverified ($_pq_why); permissive is not in effect (the account may require strict)"
+        return 2
+    fi
+    log "Reconnected with permissive ML-KEM."
+    RP_GUARD_MSG="strict ML-KEM unverified ($_pq_why); reverted to permissive"
+    return 1
+}
+
+# Entry point for apply.sh and the watchdog: guard whichever strict mode this
+# host's settings arm. The Settings page never turns both mechanisms on; if a
+# hand-edited file does, ML-KEM wins in the daemon, so it wins here too.
+pq_guard() {
+    case "${ENABLE_PQ_MLKEM:-0}" in
+        permissive|strict) mlkem_guard "$@" ;;
+        *)                 rosenpass_guard "$@" ;;
+    esac
 }

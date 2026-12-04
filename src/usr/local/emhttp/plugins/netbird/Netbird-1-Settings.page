@@ -15,7 +15,7 @@ $cfg    = function_exists('parse_plugin_cfg') ? parse_plugin_cfg($plugin) : [];
 // Global daemon options live in netbird.cfg.
 $enabled       = $cfg['ENABLE_NETBIRD']   ?? '0';
 $enableSsh     = $cfg['ENABLE_SSH']       ?? '0';
-$rosenpass     = $cfg['ENABLE_ROSENPASS'] ?? '0';
+$pqMode        = Netbird\pqMode($cfg);
 $manageDns     = $cfg['MANAGE_DNS']       ?? '1';
 $lazyConnection = $cfg['LAZY_CONNECTION'] ?? 'auto';
 $logLevel      = $cfg['LOG_LEVEL']        ?? 'info';
@@ -66,6 +66,19 @@ if ($editProf === '') {
         $editProf = 'default';
     }
 }
+
+// ML-KEM needs a NetBird with its `up` flags. Without them the ML-KEM options
+// stay visible but disabled, unless already selected, so a saved choice is
+// never silently replaced.
+$mlkemOk     = Netbird\mlkemSupported();
+$mlkemOption = static fn (string $mode): string => ($mlkemOk || $pqMode === $mode) ? '' : 'disabled';
+// The daemon can run a stricter ML-KEM mode than the choice below: the
+// account's minimum requires it, or the choice hasn't taken effect yet. Say
+// which here, where the choice is made. The profile lookup only runs then.
+$pqStatus   = $daemonReady ? Netbird\statusJson() : null;
+$pqInEffect = $pqStatus ? Netbird\pqModeInEffect($pqStatus) : '';
+$pqRaise    = $pqInEffect !== '' && Netbird\mlkemStricter($pqInEffect, $pqMode)
+    ? Netbird\mlkemRaiseCause($pqMode, $pqInEffect, Netbird\mlkemStoredMode()) : '';
 
 // Credentials are stored per profile (profiles/<name>.cfg), not globally.
 $creds         = Netbird\readProfileCfg($editProf);
@@ -213,16 +226,38 @@ _(Enable NetBird SSH)_:
 Runs NetBird's built-in SSH server so other peers can SSH into this Unraid host as <code>root</code> using NetBird identity (no separate SSH keys to manage). <b>Security:</b> this grants root SSH to any peer your NetBird access controls permit, so leave it disabled unless you need it. You must also enable SSH for this peer and create an access control policy in the NetBird dashboard — see <a href="https://docs.netbird.io/manage/peers/ssh#step-2-create-access-control-policy" target="_blank" rel="noopener noreferrer">the NetBird SSH guide</a>. Changing this reconnects NetBird to take effect.
 </blockquote>
 
-_(Enable Rosenpass)_:
-: <select name="ENABLE_ROSENPASS" aria-describedby="nb-rosenpass-deprecation">
-  <?=mk_option($rosenpass, "0", _("No"))?>
-  <?=mk_option($rosenpass, "permissive", _("Yes (permissive, recommended)"))?>
-  <?=mk_option($rosenpass, "1", _("Yes (strict)"))?>
+_(Post-Quantum Protection)_:
+: <select name="PQ_MODE" aria-describedby="nb-pq-note">
+  <?=mk_option($pqMode, "off", _("Off"))?>
+  <?=mk_option($pqMode, "mlkem-permissive", _("ML-KEM (permissive, recommended)"), $mlkemOption('mlkem-permissive'))?>
+  <?=mk_option($pqMode, "mlkem-strict", _("ML-KEM (strict)"), $mlkemOption('mlkem-strict'))?>
+  <?=mk_option($pqMode, "rosenpass-permissive", _("Rosenpass (permissive, deprecated)"))?>
+  <?=mk_option($pqMode, "rosenpass-strict", _("Rosenpass (strict, deprecated)"))?>
   </select>
-  <br><span id="nb-rosenpass-deprecation"><b>Deprecated:</b> Rosenpass support may be removed in a future release. It continues to work; no action is needed for existing configurations.</span>
+  <span id="nb-pq-note">
+  <?php if (!$mlkemOk): ?>
+  <br>ML-KEM needs NetBird 0.85 or later. The installed NetBird does not support it<?=str_starts_with($pqMode, 'mlkem-') ? ', so this host connects without post-quantum protection' : ''?>.
+  <?php endif; ?>
+  <?php if ($pqRaise === 'account'): ?>
+  <br><b>Set by your NetBird account:</b> this host runs <?=htmlspecialchars(Netbird\pqModeLabel($pqInEffect))?> because the account's minimum ML-KEM mode requires it, whatever is chosen here.
+  <?php elseif ($pqRaise === 'unapplied'): ?>
+  <br><b>Not in effect yet:</b> this host still runs <?=htmlspecialchars(Netbird\pqModeLabel($pqInEffect))?> from an earlier setting. Disconnect, then Connect on the Status tab to apply the choice below.
+  <?php elseif ($pqRaise === 'unknown'): ?>
+  <br><b>Not in effect:</b> this host runs <?=htmlspecialchars(Netbird\pqModeLabel($pqInEffect))?>, stricter than the choice below. Either your NetBird account's minimum ML-KEM mode requires it, or the choice below hasn't taken effect yet; Disconnect, then Connect on the Status tab to rule out the second.
+  <?php endif; ?>
+  <?php if (str_starts_with($pqMode, 'rosenpass-')): ?>
+  <br><b>Deprecated:</b> Rosenpass support may be removed in a future release. It continues to work; no action is needed for existing configurations.
+  <?php endif; ?>
+  </span>
 
 <blockquote class="inline_help">
-Enables <a href="https://docs.netbird.io/client/post-quantum-cryptography" target="_blank" rel="noopener noreferrer">Rosenpass post-quantum cryptography</a>: WireGuard pre-shared keys are negotiated with a quantum-resistant handshake. It is agreed per pair of peers, so <b>both ends need it enabled</b> before a link is actually protected — there is no network-wide switch in the dashboard. <b>Yes (permissive)</b> uses Rosenpass with peers that have it and plain WireGuard with those that don't; it is the right choice for a mixed network and can never cut a peer off. <b>Yes (strict)</b> refuses every peer that does not run Rosenpass: those peers lose this host while NetBird still reports them as "Connected", and the setting survives a reboot, so recovering a headless server needs another peer with Rosenpass or local access to the machine. Changing this reconnects NetBird to take effect.
+Derives WireGuard pre-shared keys from a quantum-resistant key exchange. Protection is agreed per pair of peers, so <b>both ends need the same mechanism</b> before a link is actually protected. NetBird runs one mechanism at a time.
+<br><br>
+<b>ML-KEM</b> (experimental) runs a hybrid X25519 + ML-KEM exchange over NetBird's signal channel. <b>Permissive</b> protects links to peers that also run ML-KEM and uses plain WireGuard with the rest; it is the right choice for a mixed network and can never cut a peer off. <b>Strict</b> blocks traffic to a peer until its ML-KEM key exists: peers that don't run ML-KEM lose this host while NetBird still reports them as "Connected". A minimum ML-KEM mode set for the whole NetBird account overrides a lower choice here.
+<br><br>
+<b><a href="https://docs.netbird.io/client/post-quantum-cryptography" target="_blank" rel="noopener noreferrer">Rosenpass</a></b> is deprecated and may be removed in a future release. Its strict mode refuses every peer that does not run Rosenpass, in the same way.
+<br><br>
+Both strict modes survive a reboot. If peers connect but none completes a post-quantum handshake within 30 seconds of connecting (3 minutes after a boot), the plugin switches this host back to permissive; it cannot lower a strict mode the account requires. Once any peer gets through, strict stays on, so recovering access from the others needs a peer running the same mechanism, or local access to the machine. Changing this reconnects NetBird to take effect.
 </blockquote>
 
 : <input type="button" value="_(Apply)_" onclick="nbSaveSettings()"><input type="button" value="_(Done)_" onclick="done()">
@@ -265,9 +300,9 @@ function nbProfileAdd() {
 function nbViewProfile(name) {
     if (name) { nbReloadTo(name); }
 }
-// Rosenpass mode currently persisted in netbird.cfg, so the strict-mode confirm
-// fires on the transition into it rather than on every Apply.
-var nbRosenpassWas = <?=json_encode((string) $rosenpass)?>;
+// Post-quantum mode currently persisted in netbird.cfg, so the strict-mode
+// confirm fires on the transition into a strict mode rather than on every Apply.
+var nbPqWas = <?=json_encode($pqMode)?>;
 
 // Save the global options + the edited profile's credentials, then apply.
 function nbSaveSettings() {
@@ -290,7 +325,7 @@ function nbSaveSettings() {
         name:           profile,
         ENABLE_NETBIRD: enableNetBird,
         ENABLE_SSH:     $('select[name=ENABLE_SSH]', form).val(),
-        ENABLE_ROSENPASS: $('select[name=ENABLE_ROSENPASS]', form).val(),
+        PQ_MODE:        $('select[name=PQ_MODE]', form).val(),
         MANAGE_DNS:     $('select[name=MANAGE_DNS]', form).val(),
         LAZY_CONNECTION: $('select[name=LAZY_CONNECTION]', form).val(),
         LOG_LEVEL:      $('select[name=LOG_LEVEL]', form).val(),
@@ -300,18 +335,19 @@ function nbSaveSettings() {
         PRESHARED_KEY:  $('input[name=PRESHARED_KEY]', form).val(),
         csrf_token:     nbCsrfToken
     };
-    // Strict Rosenpass severs every peer that doesn't also run it -- including the
-    // browser applying this change, if it reaches Unraid over NetBird. Confirm
-    // before arming it, but only when it isn't already on, so routine applies of
-    // unrelated settings aren't nagged.
-    if (data.ENABLE_ROSENPASS === '1' && nbRosenpassWas !== '1') {
+    // A strict mode severs every peer that doesn't run the same mechanism --
+    // including the browser applying this change, if it reaches Unraid over
+    // NetBird. Confirm before arming it, but only when it isn't already on, so
+    // routine applies of unrelated settings aren't nagged.
+    var nbStrictName = { 'mlkem-strict': 'ML-KEM', 'rosenpass-strict': 'Rosenpass' }[data.PQ_MODE];
+    if (nbStrictName && data.PQ_MODE !== nbPqWas) {
         swal({
-            title: 'Require Rosenpass from every peer?',
-            text: 'Peers that do not also run Rosenpass will lose their connection to this host, '
+            title: 'Require ' + nbStrictName + ' from every peer?',
+            text: 'Peers that do not also run ' + nbStrictName + ' will lose their connection to this host, '
                 + 'while NetBird still reports them as "Connected". The setting survives a reboot, '
-                + 'so recovering needs another peer with Rosenpass enabled, or local access to this '
-                + 'machine. Choose "Yes (permissive)" for post-quantum protection without cutting '
-                + 'anyone off.',
+                + 'so recovering needs another peer with ' + nbStrictName + ' enabled, or local access to this '
+                + 'machine. Choose "' + nbStrictName + ' (permissive)" for post-quantum protection without '
+                + 'cutting anyone off.',
             type: 'warning',
             showCancelButton: true,
             confirmButtonText: 'Enable strict',
@@ -333,6 +369,10 @@ function nbPostSettings(profile, data) {
             swal({ title: 'Applying…', text: resp.message || 'Applying NetBird settings…',
                    type: 'info', showConfirmButton: false });
             nbPollApply(profile, resp.since || 0, 48);
+        } else if (resp && resp.busy) {
+            // Nothing was saved. Stay on the page so the form keeps what was
+            // typed (a setup key, say) for another try.
+            swal({ title: resp.title || 'NetBird', text: resp.message, type: resp.type || 'warning' });
         } else if (resp && resp.message) {
             swal({ title: resp.title || 'NetBird', text: resp.message, type: resp.type || 'info' });
             setTimeout(function(){ nbReloadTo(resp && resp.profile); }, 1200);

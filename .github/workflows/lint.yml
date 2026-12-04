@@ -42,6 +42,20 @@ jobs:
             -v "$GITHUB_WORKSPACE/src/usr/local/emhttp/plugins/netbird:/usr/local/emhttp/plugins/netbird:ro" \
             -w /work php:8.2-cli php tests/rosenpass-test.php
 
+  post-quantum-tests:
+    name: Post-quantum regression tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise the post-quantum setting, up flags and apply script
+        run: |
+          docker run --rm --network none -e NETBIRD_TEST_CONTAINER=1 \
+            -v "$GITHUB_WORKSPACE:/work:ro" \
+            -v "$GITHUB_WORKSPACE/src/usr/local/emhttp/plugins/netbird:/usr/local/emhttp/plugins/netbird:ro" \
+            -w /work php:8.2-cli php tests/post-quantum-test.php
+
   profile-fallback-tests:
     name: Profile fallback regression tests
     runs-on: ubuntu-latest

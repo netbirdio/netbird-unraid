@@ -22,7 +22,9 @@ function handshakeTime(mixed $value): ?int
 }
 
 /**
- * Whether a connected Rosenpass peer has a recent WireGuard handshake.
+ * Whether a connected post-quantum peer has a recent WireGuard handshake.
+ * "quantumResistance" covers both mechanisms: Rosenpass, and ML-KEM once a
+ * handshake completes under the peer's ML-KEM key.
  *
  * @param array<string,mixed> $peer
  */
@@ -74,8 +76,16 @@ if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
         if (!$status instanceof \stdClass) {
             throw new \UnexpectedValueException('Invalid status');
         }
-        if (($argv[1] ?? '') === 'permissive') {
+        $mode = $argv[1] ?? '';
+        if ($mode === 'permissive') {
             exit(($status->quantumResistance ?? false) === true && ($status->quantumResistancePermissive ?? false) === true ? 0 : 1);
+        }
+        // ML-KEM in effect, in any mode or in permissive mode only.
+        if ($mode === 'mlkem') {
+            exit(($status->mlkemEnabled ?? false) === true ? 0 : 1);
+        }
+        if ($mode === 'mlkem-permissive') {
+            exit(($status->mlkemEnabled ?? false) === true && ($status->mlkemStrict ?? false) !== true ? 0 : 1);
         }
         [$peers, $healthy] = handshakeStats($status);
         echo "$peers $healthy\n";
