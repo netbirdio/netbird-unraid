@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name        "netbird">
 <!ENTITY author      "NetBird">
-<!ENTITY version     "2026.11.30.0349">
+<!ENTITY version     "2026.12.04.0831">
 <!ENTITY launch      "Settings/Netbird">
 <!ENTITY gitUser     "netbirdio">
 <!ENTITY gitRepo     "netbird-unraid">
@@ -20,7 +20,7 @@
 <!ENTITY pkgName       "unraid-netbird-utils">
 <!ENTITY pkgFile       "&pkgName;-&version;-noarch-1.txz">
 <!ENTITY pkgURL        "https://github.com/&gitUser;/&gitRepo;/releases/download/&version;/&pkgFile;">
-<!ENTITY pkgSHA256     "a5cb26ad74297af770887a6939fcd89f9a0cc846181b7d684f9d66cfabf62d45">
+<!ENTITY pkgSHA256     "2a3187ff3d67812fa0431438d3575653a46ae79ac521fbae658f071a080150a9">
 ]>
 
 <PLUGIN
@@ -36,6 +36,12 @@
 
 <CHANGES>
 <![CDATA[
+
+### 2026.12.04.0831
+
+**Maintenance**
+
+- chore: update NetBird to 0.84.1 (#71)
 
 ### 2026.11.30.0349
 
@@ -110,12 +116,6 @@
 **Maintenance**
 
 - chore: update NetBird to 0.79.0 (#52)
-
-### 2026.09.16.1607
-
-**Maintenance**
-
-- chore: update NetBird to 0.78.2 (#51)
 
 Older releases: https://github.com/netbirdio/netbird-unraid/releases
 
