@@ -264,10 +264,20 @@ if [ "$NETBIRD_EXISTING" = "1" ] || [ "$NETBIRD_HAD_CFG" = "1" ]; then
         else
             /etc/rc.d/rc.netbird start
         fi
+        # Reload nginx once wt0 has its address, unless nginx already listens
+        # there. A restart recreates wt0 with the same address and nginx keeps
+        # its socket, so an upgrade has nothing to reload. A reload now would
+        # also cut the feed that carries this script's output to the plugin
+        # window, which then waits for a finish line that never arrives.
         (
             for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-                if ip -4 addr show wt0 >/dev/null 2>&1; then
-                    /etc/rc.d/rc.nginx reload >/dev/null 2>&1
+                # `ip -4 addr show` exits 0 for wt0 with no address; wait for one.
+                NETBIRD_WT0_IP=$(ip -4 -o addr show dev wt0 2>/dev/null | awk '{ split($4, a, "/"); print a[1]; exit }')
+                if [ -n "$NETBIRD_WT0_IP" ]; then
+                    # Other services listen on this address too, so match nginx.
+                    if ! ss -Htlnp 2>/dev/null | awk -v addr="$NETBIRD_WT0_IP:" 'index($4, addr) == 1 && /nginx/ { found = 1 } END { exit !found }'; then
+                        /etc/rc.d/rc.nginx reload >/dev/null 2>&1
+                    fi
                     exit 0
                 fi
                 sleep 2
