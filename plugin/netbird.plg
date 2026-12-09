@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name        "netbird">
 <!ENTITY author      "NetBird">
-<!ENTITY version     "2026.12.04.0831">
+<!ENTITY version     "2026.12.09.0607">
 <!ENTITY launch      "Settings/Netbird">
 <!ENTITY gitUser     "netbirdio">
 <!ENTITY gitRepo     "netbird-unraid">
@@ -20,7 +20,7 @@
 <!ENTITY pkgName       "unraid-netbird-utils">
 <!ENTITY pkgFile       "&pkgName;-&version;-noarch-1.txz">
 <!ENTITY pkgURL        "https://github.com/&gitUser;/&gitRepo;/releases/download/&version;/&pkgFile;">
-<!ENTITY pkgSHA256     "2a3187ff3d67812fa0431438d3575653a46ae79ac521fbae658f071a080150a9">
+<!ENTITY pkgSHA256     "23fa8b138a0212087e5603fdddde03e9fe5f9eaaede0f348b61f5ff49b074c07">
 ]>
 
 <PLUGIN
@@ -36,6 +36,17 @@
 
 <CHANGES>
 <![CDATA[
+
+### 2026.12.09.0607
+
+**New Features**
+
+- feat: Add post-quantum integration for Unraid Plugin (#72)
+
+**Maintenance**
+
+- chore: update NetBird to 0.85.0 (#74)
+- fix: skip the nginx reload on update when nginx already listens on wt0 (#75)
 
 ### 2026.12.04.0831
 
@@ -110,12 +121,6 @@
 **Maintenance**
 
 - chore: update NetBird to 0.80.0 (#53)
-
-### 2026.09.21.0441
-
-**Maintenance**
-
-- chore: update NetBird to 0.79.0 (#52)
 
 Older releases: https://github.com/netbirdio/netbird-unraid/releases
 
