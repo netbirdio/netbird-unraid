@@ -24,12 +24,6 @@
 # each other. Result of the run is written to RESULT_FILE for the UI to poll.
 
 . /usr/local/emhttp/plugins/netbird/include/log.sh 2>/dev/null || log() { echo "$*" ; }
-# Reload nginx onto wt0 without dropping the LAN listen addresses. Optional so
-# a partial install still connects; the installer writes the same interfaces.
-if [ -f /usr/local/emhttp/plugins/netbird/scripts/webgui-listen.sh ]; then
-    # shellcheck disable=SC1091
-    . /usr/local/emhttp/plugins/netbird/scripts/webgui-listen.sh
-fi
 # Strict post-quantum safety net (Rosenpass and ML-KEM), shared with the
 # watchdog the Connect / profile switch / boot paths fire. If it's missing we
 # refuse to arm a strict mode at all (see the post-quantum flags below) rather
@@ -89,17 +83,19 @@ write_result() {
 }
 
 # Once a first-time connection creates wt0, reload nginx so the Unraid WebGUI
-# binds to the NetBird address added to network-extra.cfg by the installer. The
+# binds to the NetBird address added to network-extra.cfg by the installer.
+# Nothing is reloaded when nginx already listens there, as it does on every
+# later apply: a reload drops the WebGUI's open connections for no gain. The
 # watcher closes the apply lock descriptor so it cannot delay another operation.
 reload_nginx_when_wt0_ready() {
     (
         exec 9>&-
         for _ in $(seq 1 15); do
-            # ip -4 addr show exits 0 for wt0 with no IPv4; wait for the address.
-            if [ -n "$(ip -4 -o addr show dev wt0 2>/dev/null)" ]; then
-                if command -v nb_reload_nginx_keep_lan >/dev/null 2>&1; then
-                    nb_reload_nginx_keep_lan
-                else
+            # `ip -4 addr show` exits 0 for wt0 with no address; wait for one.
+            _wt0_ip=$(ip -4 -o addr show dev wt0 2>/dev/null | awk '{ split($4, a, "/"); print a[1]; exit }')
+            if [ -n "$_wt0_ip" ]; then
+                # Other services listen on this address too, so match nginx.
+                if ! ss -Htlnp 2>/dev/null | awk -v addr="$_wt0_ip:" 'index($4, addr) == 1 && /nginx/ { found = 1 } END { exit !found }'; then
                     /etc/rc.d/rc.nginx reload >/dev/null 2>&1
                 fi
                 exit 0
