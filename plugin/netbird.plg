@@ -222,20 +222,28 @@ echo "lib" >> /boot/config/plugins/netbird/.gitignore
 echo "etc/.cache" >> /boot/config/plugins/netbird/.gitignore
 
 # Add wt0 to Unraid's nginx include list so the WebGUI binds to the NetBird IP.
+# Unraid sources this file through fromdos, so a quoted or a bare assignment and
+# CRLF endings are all real configs. Only the include_interfaces line is
+# touched: other lines, such as exclude_interfaces, belong to the user.
 NEC=/boot/config/network-extra.cfg
-if [ -f "$NEC" ] && grep -q '^include_interfaces=' "$NEC" ; then
-    if ! grep -q 'wt0' "$NEC" ; then
-        sed -i 's/^include_interfaces="\(.*\)"/include_interfaces="\1 wt0"/' "$NEC"
-        sed -i 's/include_interfaces=" /include_interfaces="/' "$NEC"
-        echo "  added wt0 to existing include_interfaces in $NEC"
-    fi
-else
-    cat > "$NEC" <<NEOF
-include_interfaces="wt0"
-exclude_interfaces=""
-NEOF
-    echo "  wrote $NEC with include_interfaces=\"wt0\""
-fi
+NEC_INC=$(grep -m1 '^include_interfaces=' "$NEC" 2>/dev/null | tr -d '\r' | sed 's/^include_interfaces=//; s/^"//; s/"$//')
+case " $NEC_INC " in
+    *" wt0 "*) ;;
+    *)
+        if [ -f "$NEC" ] && grep -q '^include_interfaces=' "$NEC"; then
+            sed -i "s|^include_interfaces=.*|include_interfaces=\"${NEC_INC:+$NEC_INC }wt0\"|" "$NEC"
+        elif [ -f "$NEC" ]; then
+            # A file saved without a final newline would otherwise join two lines.
+            if [ -n "$(tail -c1 "$NEC")" ]; then
+                printf '\n' >> "$NEC"
+            fi
+            printf 'include_interfaces="wt0"\n' >> "$NEC"
+        else
+            printf 'include_interfaces="wt0"\nexclude_interfaces=""\n' > "$NEC"
+        fi
+        echo "  added wt0 to include_interfaces in $NEC"
+        ;;
+esac
 
 # On upgrades or reinstalls with preserved settings, restart an enabled daemon
 # synchronously so it runs the newly installed binary. Keep a saved disabled
