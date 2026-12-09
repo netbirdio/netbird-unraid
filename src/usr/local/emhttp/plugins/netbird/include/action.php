@@ -93,6 +93,7 @@ function nb_lock_or_busy()
             'type'    => 'warning',
             'title'   => 'NetBird busy',
             'message' => 'Another NetBird operation is in progress. Try again in a moment.',
+            'busy'    => true,
         ]);
     }
     return $lock;
@@ -140,28 +141,40 @@ function nb_up_args(array $creds): array
     // it — NetBird remembers the last flag value on the profile otherwise.
     $manageDns = (Netbird\readCfg()['MANAGE_DNS'] ?? '1') === '1';
     $args[] = '--disable-dns=' . ($manageDns ? 'false' : 'true');
-    // Rosenpass post-quantum key exchange is host-wide, like SSH/DNS.
-    // "1" = on, "permissive" = on but still accept non-Rosenpass peers, else
-    // off. Pass explicit booleans either way so toggling off actually disables
-    // it — NetBird remembers the last flag value on the profile otherwise.
-    $rosenpass = (string) (Netbird\readCfg()['ENABLE_ROSENPASS'] ?? '0');
+    // Post-quantum protection is host-wide, like SSH/DNS: one of
+    // Netbird\PQ_MODES. Pass explicit booleans for every mechanism this NetBird
+    // has, so switching one off or over to the other actually takes effect.
+    // NetBird remembers the last flag values on the profile otherwise, and a
+    // remembered ML-KEM would silently switch Rosenpass off.
+    $pq      = Netbird\pqMode(Netbird\readCfg());
+    $mlkemOk = Netbird\mlkemSupported();
+    // Only a NetBird downgraded after saving gets here; the form refuses ML-KEM
+    // on a build without it. Connect without post-quantum protection.
+    if (str_starts_with($pq, 'mlkem-') && !$mlkemOk) {
+        $pq = 'off';
+    }
     // Strict is the one mode that can strand this host, and the watchdog is what
     // undoes that. If it isn't there to run, connect permissively instead: same
     // post-quantum protection where the other peer supports it, no lockout.
-    if ($rosenpass === '1' && !nb_rosenpass_guard_available()) {
-        $rosenpass = 'permissive';
+    if (str_ends_with($pq, '-strict') && !nb_pq_guard_available()) {
+        $pq = substr($pq, 0, -strlen('-strict')) . '-permissive';
     }
-    $args[] = '--enable-rosenpass='     . (in_array($rosenpass, ['1', 'permissive'], true) ? 'true' : 'false');
-    $args[] = '--rosenpass-permissive=' . ($rosenpass === 'permissive' ? 'true' : 'false');
+    $args[] = '--enable-rosenpass='     . (str_starts_with($pq, 'rosenpass-') ? 'true' : 'false');
+    $args[] = '--rosenpass-permissive=' . ($pq === 'rosenpass-permissive' ? 'true' : 'false');
+    if ($mlkemOk) {
+        $args[] = '--enable-pq-mlkem=' . (str_starts_with($pq, 'mlkem-') ? 'true' : 'false');
+        $args[] = '--pq-mlkem-strict=' . ($pq === 'mlkem-strict' ? 'true' : 'false');
+    }
     return $args;
 }
 
 const NB_ROSENPASS_WATCHDOG = '/usr/local/emhttp/plugins/netbird/scripts/rosenpass-watchdog.sh';
 
 /**
- * Whether the strict-Rosenpass watchdog, guard, and status parser are installed.
+ * Whether the strict-mode watchdog, guard, and status parser are installed.
+ * They verify strict Rosenpass and strict ML-KEM alike.
  */
-function nb_rosenpass_guard_available(): bool
+function nb_pq_guard_available(): bool
 {
     return is_executable(NB_ROSENPASS_WATCHDOG)
         && is_readable('/usr/local/emhttp/plugins/netbird/include/rosenpass.sh')
@@ -169,13 +182,15 @@ function nb_rosenpass_guard_available(): bool
 }
 
 /**
- * Fire the strict-Rosenpass watchdog in the background. `up` from this file
+ * Fire the strict-mode watchdog in the background. `up` from this file
  * bypasses apply.sh, so without this a Connect or a profile switch could arm a
- * lockout with nothing verifying it. No-op unless the global setting is strict.
+ * lockout with nothing verifying it. No-op unless the global setting is a
+ * strict mode this NetBird can run.
  */
-function nb_rosenpass_watchdog(): void
+function nb_pq_watchdog(): void
 {
-    if ((string) (Netbird\readCfg()['ENABLE_ROSENPASS'] ?? '0') !== '1') {
+    $pq = Netbird\pqMode(Netbird\readCfg());
+    if ($pq !== 'rosenpass-strict' && !($pq === 'mlkem-strict' && Netbird\mlkemSupported())) {
         return;
     }
     exec(NB_ROSENPASS_WATCHDOG . ' 0 30 > /dev/null 2>&1 &');
@@ -238,7 +253,7 @@ switch ($action) {
         [$rc, $out] = Netbird\nb(nb_up_args($creds), 90);
         Netbird\nbUnlock($lock);
         if ($rc === 0) {
-            nb_rosenpass_watchdog();
+            nb_pq_watchdog();
         }
         echo json_encode([
             'type'    => $rc === 0 ? 'success' : 'error',
@@ -383,7 +398,7 @@ switch ($action) {
         [$rcUp, $outUp] = Netbird\nb(nb_up_args(Netbird\readProfileCfg($name)), 90);
         Netbird\nbUnlock($lock);
         if ($rcUp === 0) {
-            nb_rosenpass_watchdog();
+            nb_pq_watchdog();
         }
         echo json_encode([
             'type'    => 'success',
@@ -402,6 +417,14 @@ switch ($action) {
             break;
         }
 
+        // Hold the apply lock while reading and writing netbird.cfg. The strict
+        // post-quantum guard (apply.sh and the watchdog) holds it while it may
+        // rewrite the post-quantum keys, so a save during its wait would
+        // otherwise be overwritten, leaving both mechanisms on. Released before
+        // apply.sh starts, since apply.sh takes the same lock.
+        $lock = nb_lock_or_busy();
+        if ($lock === false) { break; }
+
         $enable = (($_POST['ENABLE_NETBIRD'] ?? '1') === '0') ? '0' : '1';
         $log    = (string) ($_POST['LOG_LEVEL'] ?? 'info');
         if (!in_array($log, ['panic', 'fatal', 'error', 'warn', 'info', 'debug', 'trace'], true)) {
@@ -415,12 +438,42 @@ switch ($action) {
         // requires a reconnect to take effect (see the mode selection below).
         $dnsWas = (Netbird\readCfg()['MANAGE_DNS'] ?? '1') === '1';
         $dns    = (($_POST['MANAGE_DNS'] ?? '1') === '0') ? '0' : '1';
-        // Rosenpass is a global (host-wide) toggle like SSH/DNS; a change
-        // requires a reconnect to take effect (see the mode selection below).
-        $rpWas = (string) (Netbird\readCfg()['ENABLE_ROSENPASS'] ?? '0');
-        $rp    = (string) ($_POST['ENABLE_ROSENPASS'] ?? '0');
-        if (!in_array($rp, ['0', '1', 'permissive'], true)) {
-            $rp = '0';
+        // Post-quantum protection is a global (host-wide) choice like SSH/DNS,
+        // one of Netbird\PQ_MODES; a change requires a reconnect to take effect
+        // (see the mode selection below).
+        $pqWas = Netbird\pqMode(Netbird\readCfg());
+        if (isset($_POST['PQ_MODE'])) {
+            $pq = $_POST['PQ_MODE'];
+            if (!is_string($pq) || !in_array($pq, Netbird\PQ_MODES, true)) {
+                http_response_code(400);
+                echo json_encode(['type' => 'error', 'message' => 'Invalid post-quantum setting.']);
+                Netbird\nbUnlock($lock);
+                break;
+            }
+        } elseif (isset($_POST['ENABLE_ROSENPASS'])) {
+            // A form from before the ML-KEM option posts only its Rosenpass
+            // select. Map it as before, keeping a saved ML-KEM choice unless the
+            // form turns Rosenpass on.
+            $legacyRp = is_string($_POST['ENABLE_ROSENPASS']) ? $_POST['ENABLE_ROSENPASS'] : '';
+            $pq = match ($legacyRp) {
+                '1'          => 'rosenpass-strict',
+                'permissive' => 'rosenpass-permissive',
+                default      => str_starts_with($pqWas, 'mlkem-') ? $pqWas : 'off',
+            };
+        } else {
+            $pq = $pqWas;
+        }
+        // Don't save an ML-KEM choice this NetBird can't run: the apply would
+        // report success while connecting without post-quantum protection.
+        if (str_starts_with($pq, 'mlkem-') && $pq !== $pqWas && !Netbird\mlkemSupported()) {
+            http_response_code(400);
+            echo json_encode([
+                'type'    => 'error',
+                'title'   => 'ML-KEM unavailable',
+                'message' => 'The installed NetBird does not support ML-KEM. Update NetBird, or choose another post-quantum option.',
+            ]);
+            Netbird\nbUnlock($lock);
+            break;
         }
         // This daemon environment override is reconciled against the running
         // process by apply.sh, so failed applies can be retried without editing
@@ -429,9 +482,10 @@ switch ($action) {
         if (!in_array($lazy, ['auto', 'on', 'off'], true)) {
             http_response_code(400);
             echo json_encode(['type' => 'error', 'message' => 'Invalid lazy connections setting.']);
+            Netbird\nbUnlock($lock);
             break;
         }
-        $globalCfg = ['ENABLE_NETBIRD' => $enable, 'LOG_LEVEL' => $log, 'ENABLE_SSH' => $ssh, 'MANAGE_DNS' => $dns, 'ENABLE_ROSENPASS' => $rp, 'LAZY_CONNECTION' => $lazy];
+        $globalCfg = ['ENABLE_NETBIRD' => $enable, 'LOG_LEVEL' => $log, 'ENABLE_SSH' => $ssh, 'MANAGE_DNS' => $dns, 'LAZY_CONNECTION' => $lazy] + Netbird\pqModeCfg($pq);
         $mode      = 'ensure';
 
         // Disabling is deliberately independent of profile state. A fresh
@@ -453,7 +507,8 @@ switch ($action) {
             // Pick how apply.sh should bring the change into effect. NetBird
             // ignores most setting changes on an already-connected profile, so:
             //   reregister — mgmt URL / hostname changed (baked at registration).
-            //   reconnect  — pre-shared key changed to a new value (down+up
+            //   reconnect  — pre-shared key changed to a new value, or a
+            //                host-wide SSH/DNS/post-quantum option changed (down+up
             //                re-applies it without a full re-register).
             //   ensure     — no credential change (plain select+up; no disconnect).
             // Setup-key-only changes stay 'ensure' (the key is auth material, not
@@ -467,8 +522,8 @@ switch ($action) {
             $pskChanged  = trim($creds['PRESHARED_KEY']) !== '' && trim($old['PRESHARED_KEY']) !== trim($creds['PRESHARED_KEY']);
             $sshChanged  = $sshWas !== ($ssh === '1');
             $dnsChanged  = $dnsWas !== ($dns === '1');
-            $rpChanged   = $rpWas !== $rp;
-            $mode = ($mgmtChanged || $hostChanged) ? 'reregister' : (($pskChanged || $sshChanged || $dnsChanged || $rpChanged) ? 'reconnect' : 'ensure');
+            $pqChanged   = $pqWas !== $pq;
+            $mode = ($mgmtChanged || $hostChanged) ? 'reregister' : (($pskChanged || $sshChanged || $dnsChanged || $pqChanged) ? 'reconnect' : 'ensure');
 
             // An empty Setup Key field means "keep the stored key" — the key is
             // only consumed at registration, so a profile never loses it once
@@ -486,6 +541,7 @@ switch ($action) {
                     'title'   => 'Setup key required',
                     'message' => 'A setup key is required to register this profile. Generate one in your NetBird dashboard and paste it here.',
                 ]);
+                Netbird\nbUnlock($lock);
                 break;
             }
         }
@@ -493,13 +549,17 @@ switch ($action) {
         if (!Netbird\writeGlobalCfg($globalCfg)) {
             http_response_code(500);
             echo json_encode(['type' => 'error', 'message' => 'Could not write the NetBird global configuration.']);
+            Netbird\nbUnlock($lock);
             break;
         }
         if ($enable === '1' && !Netbird\writeProfileCfg($name, $creds)) {
             http_response_code(500);
             echo json_encode(['type' => 'error', 'message' => "Could not write profile '$name'."]);
+            Netbird\nbUnlock($lock);
             break;
         }
+
+        Netbird\nbUnlock($lock);
 
         // apply.sh (backgrounded; it takes the apply lock itself) stops the
         // daemon immediately when disabled. When enabled it selects the profile,

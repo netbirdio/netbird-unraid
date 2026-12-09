@@ -1,8 +1,8 @@
 #!/bin/sh
-# Verify a strict-Rosenpass connection really carries traffic, and fall back to
-# permissive if it doesn't. Fired by the paths that connect without going
-# through apply.sh: the Connect action, profile switching, and daemon start at
-# boot or array start.
+# Verify a strict post-quantum connection (Rosenpass or ML-KEM) really carries
+# traffic, and fall back to permissive if it doesn't. Fired by the paths that
+# connect without going through apply.sh: the Connect action, profile
+# switching, and daemon start at boot or array start.
 #
 # Usage: rosenpass-watchdog.sh [initial-delay-seconds] [window-seconds]
 # Boot needs a longer window than a warm reconnect, since peers must reach
@@ -29,22 +29,29 @@ LOCK_FILE=/var/run/netbird-apply.lock
 [ -f "$DEFAULT_CFG" ] && . "$DEFAULT_CFG"
 [ -f "$GLOBAL_CFG" ]  && . "$GLOBAL_CFG"
 
-# Nothing to guard unless the daemon is meant to be up and strict is armed.
-[ "${ENABLE_NETBIRD:-0}" = "1" ]   || exit 0
-[ "${ENABLE_ROSENPASS:-0}" = "1" ] || exit 0
+# Nothing to guard unless the daemon is meant to be up and a strict mode is armed.
+[ "${ENABLE_NETBIRD:-0}" = "1" ] || exit 0
+[ "${ENABLE_ROSENPASS:-0}" = "1" ] || [ "${ENABLE_PQ_MLKEM:-0}" = "strict" ] || exit 0
 
-# Strict is armed and we were asked to verify it. Without the shared logic we
-# cannot, so say so loudly instead of exiting as if all were well.
+# A strict mode is armed and we were asked to verify it. Without the shared
+# logic we cannot, so say so loudly instead of exiting as if all were well.
 if [ ! -r /usr/local/emhttp/plugins/netbird/include/rosenpass.sh ]; then
-    log "ERROR: strict Rosenpass is armed but include/rosenpass.sh is missing; connectivity is unverified."
+    log "ERROR: a strict post-quantum mode is armed but include/rosenpass.sh is missing; connectivity is unverified."
     exit 1
 fi
 . /usr/local/emhttp/plugins/netbird/include/rosenpass.sh
+
+# A NetBird without ML-KEM connected without it (see apply.sh), so there is no
+# strict ML-KEM to verify.
+if [ "${ENABLE_PQ_MLKEM:-0}" = "strict" ] && ! nb_mlkem_supported; then
+    ENABLE_PQ_MLKEM=0
+    [ "${ENABLE_ROSENPASS:-0}" = "1" ] || exit 0
+fi
 
 # Serialize against apply.sh: if an apply holds the lock it runs this same check
 # itself, so there is nothing for us to do.
 exec 9>"$LOCK_FILE"
 flock -n 9 || exit 0
 
-rosenpass_guard
-log "rosenpass watchdog: $RP_GUARD_MSG"
+pq_guard
+log "post-quantum watchdog: $RP_GUARD_MSG"
