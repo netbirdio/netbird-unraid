@@ -133,13 +133,13 @@ class InstallerStagingTest(unittest.TestCase):
         calls = self.root / "ip-calls"
         answers = self.root / "ip-answers"
         answers.write_text("\n".join(addresses) + "\n")
-        self.mock_command("ip", 'echo x >> "%s"\nn=$(wc -l < "%s")\n'
-                          'line=$(sed -n "${n}p" "%s")\n[ -n "$line" ] || line=$(tail -n 1 "%s")\n'
-                          'printf "%%s\\n" "$line"' % (calls, calls, answers, answers))
+        self.mock_command("ip", 'echo x >> "%s"\nn=$(($(wc -l < "%s")))\ntotal=$(($(wc -l < "%s")))\n'
+                          '[ "$n" -le "$total" ] || n=$total\nsed -n "${n}p" "%s"' % (calls, calls, answers, answers))
         self.mock_command("ss", "cat <<'EOF'\n" + "\n".join(listeners) + "\nEOF")
         self.mock_command("sleep", "exit 0")
         script = "#" + block.replace("/etc/rc.d/rc.nginx", str(rc_nginx)) + "\nwait\n"
         subprocess.run(["bash", "-c", script], check=True, timeout=10, env=self.env)
+        self.ip_calls = len(calls.read_text().split())
         return reloads.read_text().split() if reloads.exists() else []
 
     WT0 = "63: wt0    inet 100.64.0.9/16 brd 100.64.255.255 scope global wt0\\       valid_lft forever"
@@ -161,9 +161,11 @@ class InstallerStagingTest(unittest.TestCase):
 
     def test_watcher_waits_for_the_wt0_address(self):
         self.assertEqual(self.run_nginx_watcher(["", "", self.WT0], [self.NGINX_ON_LAN]), ["reload"])
+        self.assertEqual(self.ip_calls, 3)
 
     def test_wt0_without_an_address_is_never_reloaded(self):
         self.assertEqual(self.run_nginx_watcher([""], [self.NGINX_ON_LAN]), [])
+        self.assertEqual(self.ip_calls, 15)
 
 
 if __name__ == "__main__":
