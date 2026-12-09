@@ -74,10 +74,10 @@ A few NetBird behaviors are worth knowing when editing a profile:
   host while NetBird still shows them as connected. If peers connect but none
   completes a post-quantum handshake within 30 seconds (3 minutes after a
   boot), the plugin switches this host back to permissive. It cannot lower a
-  strict ML-KEM mode the account requires. Idle peers don't count as a
-  handshake: with lazy connections on, ML-KEM peers stay idle until traffic
-  flows, so strict ML-KEM only stays on if an ML-KEM peer is exchanging traffic
-  with this host during that window.
+  strict ML-KEM mode the account requires. Idle peers don't count: with
+  lazy connections on, peers can stay idle until there is traffic, so a strict
+  mode only stays on if a peer running the same mechanism connects during that
+  window.
 - **Rosenpass is deprecated** and support may be removed in a future release.
   It continues to work; no action is needed for existing configurations.
   See the [upstream deprecation notice](https://github.com/netbirdio/netbird/pull/8372).
