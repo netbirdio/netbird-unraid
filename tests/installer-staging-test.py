@@ -121,6 +121,50 @@ class InstallerStagingTest(unittest.TestCase):
     def test_install_script_syntax(self):
         subprocess.run(["bash", "-n"], input=self.install_script, text=True, check=True)
 
+    def run_nginx_watcher(self, addresses, listeners):
+        """Run the installer's post-restart nginx watcher against fake ip, ss and rc.nginx."""
+        block = self.install_script.split("        # Reload nginx once wt0 has its address", 1)[1]
+        block = block.split("        disown 2>/dev/null || true\n", 1)[0]
+        reloads = self.root / "reloads"
+        rc_nginx = self.tools / "rc.nginx"
+        rc_nginx.write_text('#!/bin/sh\necho "$1" >> "%s"\n' % reloads)
+        rc_nginx.chmod(0o755)
+        # One line of `ip -4 -o addr show dev wt0` output per call; the last one repeats.
+        calls = self.root / "ip-calls"
+        answers = self.root / "ip-answers"
+        answers.write_text("\n".join(addresses) + "\n")
+        self.mock_command("ip", 'echo x >> "%s"\nn=$(wc -l < "%s")\n'
+                          'line=$(sed -n "${n}p" "%s")\n[ -n "$line" ] || line=$(tail -n 1 "%s")\n'
+                          'printf "%%s\\n" "$line"' % (calls, calls, answers, answers))
+        self.mock_command("ss", "cat <<'EOF'\n" + "\n".join(listeners) + "\nEOF")
+        self.mock_command("sleep", "exit 0")
+        script = "#" + block.replace("/etc/rc.d/rc.nginx", str(rc_nginx)) + "\nwait\n"
+        subprocess.run(["bash", "-c", script], check=True, timeout=10, env=self.env)
+        return reloads.read_text().split() if reloads.exists() else []
+
+    WT0 = "63: wt0    inet 100.64.0.9/16 brd 100.64.255.255 scope global wt0\\       valid_lft forever"
+    NGINX_ON_WT0 = 'LISTEN 0 511 100.64.0.9:80 0.0.0.0:* users:(("nginx",pid=7574,fd=16))'
+    NGINX_ON_LAN = 'LISTEN 0 511 192.168.1.5:80 0.0.0.0:* users:(("nginx",pid=7574,fd=15))'
+    OTHERS_ON_WT0 = ['LISTEN 0 128 100.64.0.9:22 0.0.0.0:* users:(("sshd",pid=4682,fd=7))',
+                     'LISTEN 0 4096 100.64.0.9:53 0.0.0.0:* users:(("netbird",pid=3534,fd=39))']
+
+    def test_upgrade_does_not_reload_nginx_already_on_wt0(self):
+        # Reloading here cuts the plugin window's output feed (issue #73).
+        self.assertEqual(self.run_nginx_watcher([self.WT0], [self.NGINX_ON_LAN, self.NGINX_ON_WT0] + self.OTHERS_ON_WT0), [])
+
+    def test_nginx_missing_from_wt0_is_reloaded_once(self):
+        self.assertEqual(self.run_nginx_watcher([self.WT0], [self.NGINX_ON_LAN] + self.OTHERS_ON_WT0), ["reload"])
+
+    def test_nginx_on_a_longer_address_does_not_count(self):
+        longer = 'LISTEN 0 511 100.64.0.99:80 0.0.0.0:* users:(("nginx",pid=7574,fd=16))'
+        self.assertEqual(self.run_nginx_watcher([self.WT0], [longer]), ["reload"])
+
+    def test_watcher_waits_for_the_wt0_address(self):
+        self.assertEqual(self.run_nginx_watcher(["", "", self.WT0], [self.NGINX_ON_LAN]), ["reload"])
+
+    def test_wt0_without_an_address_is_never_reloaded(self):
+        self.assertEqual(self.run_nginx_watcher([""], [self.NGINX_ON_LAN]), [])
+
 
 if __name__ == "__main__":
     unittest.main()
