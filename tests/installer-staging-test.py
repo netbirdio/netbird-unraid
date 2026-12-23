@@ -121,10 +121,14 @@ class InstallerStagingTest(unittest.TestCase):
     def test_install_script_syntax(self):
         subprocess.run(["bash", "-n"], input=self.install_script, text=True, check=True)
 
-    def run_nginx_watcher(self, addresses, listeners):
-        """Run the installer's post-restart nginx watcher against fake ip, ss and rc.nginx."""
-        block = self.install_script.split("        # Reload nginx once wt0 has its address", 1)[1]
-        block = block.split("        disown 2>/dev/null || true\n", 1)[0]
+    def run_nginx_watcher(self, addresses, listeners, apply=False):
+        """Run the installer's or apply.sh's nginx watcher against fake ip, ss and rc.nginx."""
+        if apply:
+            source = (ROOT / "src/usr/local/emhttp/plugins/netbird/scripts/apply.sh").read_text()
+            block = source.split("reload_nginx_when_wt0_ready() {\n", 1)[1].split("\n}\n", 1)[0]
+        else:
+            block = self.install_script.split("        # Reload nginx once wt0 has its address", 1)[1]
+            block = block.split("        disown 2>/dev/null || true\n", 1)[0]
         reloads = self.root / "reloads"
         rc_nginx = self.tools / "rc.nginx"
         rc_nginx.write_text('#!/bin/sh\necho "$1" >> "%s"\n' % reloads)
@@ -166,6 +170,61 @@ class InstallerStagingTest(unittest.TestCase):
     def test_wt0_without_an_address_is_never_reloaded(self):
         self.assertEqual(self.run_nginx_watcher([""], [self.NGINX_ON_LAN]), [])
         self.assertEqual(self.ip_calls, 15)
+
+    def test_apply_does_not_reload_nginx_already_on_wt0(self):
+        listeners = [self.NGINX_ON_LAN, self.NGINX_ON_WT0] + self.OTHERS_ON_WT0
+        self.assertEqual(self.run_nginx_watcher([self.WT0], listeners, apply=True), [])
+
+    def test_apply_reloads_nginx_for_a_new_wt0(self):
+        self.assertEqual(self.run_nginx_watcher([self.WT0], [self.NGINX_ON_LAN] + self.OTHERS_ON_WT0, apply=True), ["reload"])
+
+    def test_apply_waits_for_the_wt0_address(self):
+        self.assertEqual(self.run_nginx_watcher(["", "", self.WT0], [self.NGINX_ON_LAN], apply=True), ["reload"])
+        self.assertEqual(self.ip_calls, 3)
+
+    def add_wt0(self, before):
+        """Run the installer's network-extra.cfg block on a sandbox file and return its bytes."""
+        block = self.install_script.split("# Add wt0 to Unraid's nginx include list", 1)[1]
+        block = block.split("# On upgrades or reinstalls with preserved settings", 1)[0]
+        cfg = self.root / "network-extra.cfg"
+        if before is not None:
+            cfg.write_bytes(before)
+        script = "#" + block.replace("/boot/config/network-extra.cfg", str(cfg))
+        subprocess.run(["bash", "-c", script], check=True, timeout=10, capture_output=True)
+        return cfg.read_bytes()
+
+    def test_missing_network_extra_is_created(self):
+        self.assertEqual(self.add_wt0(None), b'include_interfaces="wt0"\nexclude_interfaces=""\n')
+
+    def test_other_lines_survive_when_include_is_missing(self):
+        self.assertEqual(self.add_wt0(b'exclude_interfaces="eth1"\n'),
+                         b'exclude_interfaces="eth1"\ninclude_interfaces="wt0"\n')
+
+    def test_file_without_final_newline_keeps_its_last_line(self):
+        self.assertEqual(self.add_wt0(b'exclude_interfaces="eth1"'),
+                         b'exclude_interfaces="eth1"\ninclude_interfaces="wt0"\n')
+
+    def test_wt0_joins_existing_interfaces(self):
+        self.assertEqual(self.add_wt0(b'include_interfaces="br1 eth2"\nexclude_interfaces="eth1"\n'),
+                         b'include_interfaces="br1 eth2 wt0"\nexclude_interfaces="eth1"\n')
+
+    def test_empty_include_gets_only_wt0(self):
+        self.assertEqual(self.add_wt0(b'include_interfaces=""\n'), b'include_interfaces="wt0"\n')
+
+    def test_bare_assignment_is_handled(self):
+        self.assertEqual(self.add_wt0(b'include_interfaces=br1\n'), b'include_interfaces="br1 wt0"\n')
+
+    def test_crlf_file_is_handled(self):
+        self.assertEqual(self.add_wt0(b'include_interfaces="br1"\r\nexclude_interfaces="eth1"\r\n'),
+                         b'include_interfaces="br1 wt0"\nexclude_interfaces="eth1"\r\n')
+
+    def test_listed_wt0_leaves_the_file_alone(self):
+        before = b'include_interfaces="br1 wt0"\r\nexclude_interfaces="eth1"\r\n'
+        self.assertEqual(self.add_wt0(before), before)
+
+    def test_wt0_elsewhere_in_the_file_does_not_count(self):
+        self.assertEqual(self.add_wt0(b'include_interfaces="wt00"\nexclude_interfaces="wt0"\n'),
+                         b'include_interfaces="wt00 wt0"\nexclude_interfaces="wt0"\n')
 
 
 if __name__ == "__main__":
