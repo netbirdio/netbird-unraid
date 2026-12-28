@@ -45,6 +45,10 @@ if (array_splice($args, 0, 4) !== ['-w', '10', '-t', 'mangle']) { exit(2); }
 $op = array_shift($args);
 $chain = array_shift($args);
 if (getenv('NB_TEST_FAIL') === $op) { exit(4); }
+if ($op === '-S' && $chain === null) {
+    foreach (array_keys($chains) as $name) { echo $name === 'FORWARD' ? "-P FORWARD ACCEPT\n" : "-N $name\n"; }
+    exit(0);
+}
 if ($op === '-N') {
     if (isset($chains[$chain])) { exit(1); }
     $chains[$chain] = [];
@@ -61,7 +65,7 @@ switch ($op) {
     case '-I': array_unshift($chains[$chain], $rule); break;
     case '-D': if ($at === false) { exit(1); } array_splice($chains[$chain], $at, 1); break;
     case '-F': $chains[$chain] = []; break;
-    case '-X': if ($chains[$chain] !== []) { exit(1); } unset($chains[$chain]); break;
+    case '-X': if ($chains[$chain] !== [] || str_contains(json_encode($chains), "-j $chain\"")) { exit(1); } unset($chains[$chain]); break;
     default: exit(2);
 }
 file_put_contents($file, json_encode($chains));
@@ -117,6 +121,35 @@ check('disabling NetBird removes the rules', rules(), $clean);
 block($on);
 block($on, ['remove']);
 check('plugin removal removes the rules', rules(), $clean);
+
+foreach (['-S', '-D', '-F', '-X'] as $op) {
+    block($on);
+    check("failed $op on removal is reported", block($off, [], ['NB_TEST_FAIL' => $op]), 1);
+    check("retry after failed $op", block($off), 0);
+    check("retry after failed $op removes the rules", rules(), $clean);
+}
+
+// A run that waits for the lock must use the settings saved while it waited.
+block($off);
+$lock = fopen('/var/run/netbird-container-block.lock', 'c');
+flock($lock, LOCK_EX);
+$waiting = proc_open(['sh', $plugin . '/scripts/container-block.sh'], [], $pipes);
+usleep(500000);
+check('second run waits for the lock', proc_get_status($waiting)['running'], true);
+file_put_contents(Netbird\CFG_FILE, $on);
+flock($lock, LOCK_UN);
+fclose($lock);
+check('waiting run succeeds', proc_close($waiting), 0);
+check('waiting run applies the latest settings', rules(), $blocked);
+
+// The real apply script, disabling NetBird.
+file_put_contents(Netbird\CFG_FILE, "ENABLE_NETBIRD=\"0\"\nBLOCK_CONTAINERS=\"1\"\n");
+$apply = ['bash', $plugin . '/scripts/apply.sh', 'default'];
+check('failed cleanup on disable fails the apply', run($apply, ['NB_TEST_FAIL' => '-F'])[0], 1);
+check('failed cleanup on disable is shown', Netbird\readApplyResult()['ok'] ?? null, false);
+check('disable succeeds on retry', run($apply)[0], 0);
+check('disable success is shown', Netbird\readApplyResult()['ok'] ?? null, true);
+check('disable removes the rules', rules(), $clean);
 
 // The real save endpoint. Its background apply.sh runs with NetBird disabled.
 $save = '$_SERVER["REQUEST_METHOD"] = "POST"; $_POST = json_decode(getenv("NB_TEST_POST"), true); include ' . var_export($plugin . '/include/action.php', true) . ';';

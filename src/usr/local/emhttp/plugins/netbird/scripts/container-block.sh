@@ -34,10 +34,22 @@ ensure_rules() { # $1 = iptables|ip6tables
 
 remove_rules() { # $1 = iptables|ip6tables
     ipt="$1 -w 10 -t mangle"
-    $ipt -S "$CHAIN" >/dev/null 2>&1 || return 0
+    command -v "$1" >/dev/null 2>&1 || return 0
+    # List the whole table: it succeeds without our chain, so an error here is
+    # a real failure and not "nothing to remove".
+    rules=$($ipt -S) || return 1
+    printf '%s\n' "$rules" | grep -qxF -e "-N $CHAIN" || return 0
     while $ipt -D FORWARD -o "$IFACE" -j "$CHAIN" 2>/dev/null; do :; done
     $ipt -F "$CHAIN" && $ipt -X "$CHAIN"
 }
+
+# Daemon start and Settings can both run this. Take the lock before reading the
+# settings, so the last run always applies the latest saved choice.
+exec 8>/var/run/netbird-container-block.lock
+if ! flock -w 60 8; then
+    log "ERROR: container block rules are locked by another run; not updated."
+    exit 1
+fi
 
 ENABLE_NETBIRD=0
 BLOCK_CONTAINERS=0

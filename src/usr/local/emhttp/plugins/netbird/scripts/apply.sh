@@ -122,7 +122,10 @@ fi
 if [ "$ENABLE_NETBIRD" = "0" ] || [ "$ENABLE_NETBIRD" = "false" ]; then
     log "Settings disabled NetBird; stopping daemon."
     /etc/rc.d/rc.netbird stop
-    sh /usr/local/emhttp/plugins/netbird/scripts/container-block.sh
+    if ! sh /usr/local/emhttp/plugins/netbird/scripts/container-block.sh; then
+        write_result false "NetBird disabled, but the container block rules could not be removed"
+        exit 1
+    fi
     write_result true "NetBird disabled; daemon stopped"
     exit 0
 fi

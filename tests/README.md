@@ -59,7 +59,7 @@ docker run --rm --network none -e NETBIRD_TEST_CONTAINER=1 \
 
 These tests run the real rule script against a small fake `iptables` that keeps
 its rules in a file. They cover adding, repeating, repairing and removing the
-rules, failures, the disabled default, and the save endpoint's validation and
+rules, failures, concurrent runs, the disabled default, and the save endpoint's validation and
 compatibility with older forms. Do not run them on a live Unraid host.
 
 Run the CLI profile fallback tests in a disposable container:

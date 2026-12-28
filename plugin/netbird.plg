@@ -346,7 +346,11 @@ rm -f /var/run/netbird.sock /var/run/netbird.pid
 ip link delete wt0 2>/dev/null
 
 # Drop the container block rules while the script still exists
-sh /usr/local/emhttp/plugins/netbird/scripts/container-block.sh remove 2>/dev/null
+NETBIRD_BLOCK=/usr/local/emhttp/plugins/netbird/scripts/container-block.sh
+if [ -f "$NETBIRD_BLOCK" ] && ! sh "$NETBIRD_BLOCK" remove && ! { sleep 2; sh "$NETBIRD_BLOCK" remove; }; then
+    echo "WARNING: could not remove the container block firewall rules."
+    echo "They have no effect without NetBird and are gone after a reboot."
+fi
 
 # Remove binary (default path plus any stray copy still on PATH)
 rm -f /usr/local/sbin/netbird
