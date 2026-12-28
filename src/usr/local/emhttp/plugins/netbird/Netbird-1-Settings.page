@@ -17,6 +17,7 @@ $enabled       = $cfg['ENABLE_NETBIRD']   ?? '0';
 $enableSsh     = $cfg['ENABLE_SSH']       ?? '0';
 $pqMode        = Netbird\pqMode($cfg);
 $manageDns     = $cfg['MANAGE_DNS']       ?? '1';
+$blockContainers = $cfg['BLOCK_CONTAINERS'] ?? '0';
 $lazyConnection = $cfg['LAZY_CONNECTION'] ?? 'auto';
 $logLevel      = $cfg['LOG_LEVEL']        ?? 'info';
 
@@ -205,6 +206,16 @@ _(Manage DNS)_:
 When enabled (default), NetBird runs its own DNS resolver and rewrites <code>/etc/resolv.conf</code> so it can resolve NetBird domains and any nameservers your network defines. If this leaves the host unable to resolve regular internet names (see <a href="https://github.com/netbirdio/netbird-unraid/issues/2" target="_blank" rel="noopener noreferrer">issue #2</a>), set this to <b>No</b> to pass <code>--disable-dns</code> — NetBird then leaves the host's DNS untouched and uses your existing <code>/etc/resolv.conf</code>. The cleaner fix is usually to configure a nameserver group in the NetBird dashboard instead. Changing this reconnects NetBird to take effect.
 </blockquote>
 
+_(Block Docker containers)_:
+: <select name="BLOCK_CONTAINERS">
+  <?=mk_option($blockContainers, "0", _("No"))?>
+  <?=mk_option($blockContainers, "1", _("Yes"))?>
+  </select>
+
+<blockquote class="inline_help">
+By default, Docker containers on bridge networks can reach your NetBird peers through this server, with this server's access policies. Set this to <b>Yes</b> to stop containers from opening connections to NetBird peers. Peers can still open published container ports, and containers keep their DNS, internet and LAN access. A container that runs its own NetBird client is not affected. Containers on the <b>host</b> network, and Docker networks with a custom bridge name, are not blocked. Applying this does not interrupt NetBird.
+</blockquote>
+
 _(Lazy Connections)_:
 : <select name="LAZY_CONNECTION">
   <?=mk_option($lazyConnection, "auto", _("Follow account setting"))?>
@@ -327,6 +338,7 @@ function nbSaveSettings() {
         ENABLE_SSH:     $('select[name=ENABLE_SSH]', form).val(),
         PQ_MODE:        $('select[name=PQ_MODE]', form).val(),
         MANAGE_DNS:     $('select[name=MANAGE_DNS]', form).val(),
+        BLOCK_CONTAINERS: $('select[name=BLOCK_CONTAINERS]', form).val(),
         LAZY_CONNECTION: $('select[name=LAZY_CONNECTION]', form).val(),
         LOG_LEVEL:      $('select[name=LOG_LEVEL]', form).val(),
         MANAGEMENT_URL: $('input[name=MANAGEMENT_URL]', form).val(),

@@ -48,6 +48,20 @@ and the save endpoint's validation, refusal of ML-KEM on a NetBird without it,
 waiting for the apply lock so the strict guard can't overwrite a save, and
 compatibility with older forms. Do not run them on a live Unraid host.
 
+Run the container block tests in a disposable container:
+
+```sh
+docker run --rm --network none -e NETBIRD_TEST_CONTAINER=1 \
+  -v "$PWD:/work:ro" \
+  -v "$PWD/src/usr/local/emhttp/plugins/netbird:/usr/local/emhttp/plugins/netbird:ro" \
+  -w /work php:8.2-cli php tests/container-block-test.php
+```
+
+These tests run the real rule script against a small fake `iptables` that keeps
+its rules in a file. They cover adding, repeating, repairing and removing the
+rules, failures, the disabled default, and the save endpoint's validation and
+compatibility with older forms. Do not run them on a live Unraid host.
+
 Run the CLI profile fallback tests in a disposable container:
 
 ```sh

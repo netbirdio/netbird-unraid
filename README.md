@@ -81,6 +81,11 @@ A few NetBird behaviors are worth knowing when editing a profile:
 - **Rosenpass is deprecated** and support may be removed in a future release.
   It continues to work; no action is needed for existing configurations.
   See the [upstream deprecation notice](https://github.com/netbirdio/netbird/pull/8372).
+- **Block Docker containers** (off by default) stops containers on Docker bridge
+  networks from opening connections to NetBird peers through this server. Peers
+  can still open published container ports. It does not cover containers on the
+  `host` network or Docker networks with a custom bridge name. The firewall
+  rules are restored whenever NetBird starts.
 - **Lazy Connections** defaults to **Follow account setting**. Select **Enabled**
   or **Disabled** to override it for this host across all profiles. Applying a
   change restarts the daemon briefly; an unchanged save leaves it running.

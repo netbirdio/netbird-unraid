@@ -122,8 +122,16 @@ fi
 if [ "$ENABLE_NETBIRD" = "0" ] || [ "$ENABLE_NETBIRD" = "false" ]; then
     log "Settings disabled NetBird; stopping daemon."
     /etc/rc.d/rc.netbird stop
+    sh /usr/local/emhttp/plugins/netbird/scripts/container-block.sh
     write_result true "NetBird disabled; daemon stopped"
     exit 0
+fi
+
+# Before the "nothing to apply" exit below, so a change also reaches a host
+# that is already connected.
+if ! sh /usr/local/emhttp/plugins/netbird/scripts/container-block.sh; then
+    write_result false "could not update the container block rules"
+    exit 1
 fi
 
 # Per-profile credentials (override any legacy values sourced from the global cfg).

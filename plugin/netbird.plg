@@ -345,6 +345,9 @@ rm -f /var/run/netbird.sock /var/run/netbird.pid
 # Tear down the WireGuard interface if it's still up
 ip link delete wt0 2>/dev/null
 
+# Drop the container block rules while the script still exists
+sh /usr/local/emhttp/plugins/netbird/scripts/container-block.sh remove 2>/dev/null
+
 # Remove binary (default path plus any stray copy still on PATH)
 rm -f /usr/local/sbin/netbird
 for b in $(command -v netbird 2>/dev/null); do rm -f "$b"; done
