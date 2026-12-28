@@ -36,8 +36,14 @@ remove_rules() { # $1 = iptables|ip6tables
     ipt="$1 -w 10 -t mangle"
     command -v "$1" >/dev/null 2>&1 || return 0
     # List the whole table: it succeeds without our chain, so an error here is
-    # a real failure and not "nothing to remove".
-    rules=$($ipt -S) || return 1
+    # a real failure. The exception is exit code 3: the kernel has no such
+    # table (IPv6 support can be partial), so there is nothing to remove.
+    rules=$($ipt -S 2>&1)
+    case $? in
+        0) ;;
+        3) return 0 ;;
+        *) log "$1: $rules"; return 1 ;;
+    esac
     printf '%s\n' "$rules" | grep -qxF -e "-N $CHAIN" || return 0
     while $ipt -D FORWARD -o "$IFACE" -j "$CHAIN" 2>/dev/null; do :; done
     $ipt -F "$CHAIN" && $ipt -X "$CHAIN"

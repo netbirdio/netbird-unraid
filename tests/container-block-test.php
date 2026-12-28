@@ -45,6 +45,7 @@ if (array_splice($args, 0, 4) !== ['-w', '10', '-t', 'mangle']) { exit(2); }
 $op = array_shift($args);
 $chain = array_shift($args);
 if (getenv('NB_TEST_FAIL') === $op) { exit(4); }
+if (getenv('NB_TEST_NO_TABLE') === basename($argv[0])) { exit(3); }
 if ($op === '-S' && $chain === null) {
     foreach (array_keys($chains) as $name) { echo $name === 'FORWARD' ? "-P FORWARD ACCEPT\n" : "-N $name\n"; }
     exit(0);
@@ -127,6 +128,14 @@ foreach (['-S', '-D', '-F', '-X'] as $op) {
     check("failed $op on removal is reported", block($off, [], ['NB_TEST_FAIL' => $op]), 1);
     check("retry after failed $op", block($off), 0);
     check("retry after failed $op removes the rules", rules(), $clean);
+}
+
+// A kernel without the IPv6 mangle table must not break saving with the block
+// off, but turning the block on must not claim success.
+if (is_file('/proc/net/if_inet6')) {
+    check('missing IPv6 table is fine when off', block($off, [], ['NB_TEST_NO_TABLE' => 'ip6tables']), 0);
+    check('missing IPv6 table is reported when on', block($on, [], ['NB_TEST_NO_TABLE' => 'ip6tables']), 1);
+    block($off);
 }
 
 // A run that waits for the lock must use the settings saved while it waited.
