@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name        "netbird">
 <!ENTITY author      "NetBird">
-<!ENTITY version     "2026.12.25.1656">
+<!ENTITY version     "2026.12.29.1816">
 <!ENTITY launch      "Settings/Netbird">
 <!ENTITY gitUser     "netbirdio">
 <!ENTITY gitRepo     "netbird-unraid">
@@ -20,7 +20,7 @@
 <!ENTITY pkgName       "unraid-netbird-utils">
 <!ENTITY pkgFile       "&pkgName;-&version;-noarch-1.txz">
 <!ENTITY pkgURL        "https://github.com/&gitUser;/&gitRepo;/releases/download/&version;/&pkgFile;">
-<!ENTITY pkgSHA256     "74967c523b568ec469fe48a04bf45f6e00bcb8a2ab5d5561bc5ab4bcc2afda29">
+<!ENTITY pkgSHA256     "af9ca96018844dcf518be1d7330fe5a05adddc9e36bb3ada30f9e6f316ecae1f">
 ]>
 
 <PLUGIN
@@ -36,6 +36,12 @@
 
 <CHANGES>
 <![CDATA[
+
+### 2026.12.29.1816
+
+**Maintenance**
+
+- chore: update NetBird to 0.86.1 (#81)
 
 ### 2026.12.25.1656
 
@@ -108,16 +114,6 @@
 **Maintenance**
 
 - chore: update NetBird to 0.81.4 (#64)
-
-### 2026.10.24.2232
-
-**Bug Fixes**
-
-- fix: stop writing state files to the boot device (#62)
-
-**Maintenance**
-
-- chore: update NetBird to 0.81.3 (#60)
 
 Older releases: https://github.com/netbirdio/netbird-unraid/releases
 
