@@ -11,10 +11,10 @@
 <!ENTITY emhttpLOC   "/usr/local/emhttp/plugins/&name;">
 
 <!-- NetBird upstream binary -->
-<!ENTITY netbirdVer    "0.86.0">
+<!ENTITY netbirdVer    "0.86.1">
 <!ENTITY netbirdFile   "netbird_&netbirdVer;_linux_amd64.tar.gz">
 <!ENTITY netbirdURL    "https://github.com/netbirdio/netbird/releases/download/v&netbirdVer;/&netbirdFile;">
-<!ENTITY netbirdSHA256 "16cfa7c0c96c376abb4cc797ce9975ee0699320709b5e2244ab08203fcf93332">
+<!ENTITY netbirdSHA256 "c9a4aa27aaa67e0a01f0c2f09f9e6936256860a0c2d829c979424f5af7a36180">
 
 <!-- Plugin support package (built from src/) -->
 <!ENTITY pkgName       "unraid-netbird-utils">

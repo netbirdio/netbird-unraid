@@ -6,6 +6,6 @@
   "min": "7.0.0",
   "support": "https://github.com/netbirdio/netbird-unraid/issues",
   "launch": "Settings/Netbird",
-  "netbirdVersion": "0.86.0",
-  "netbirdSHA256": "16cfa7c0c96c376abb4cc797ce9975ee0699320709b5e2244ab08203fcf93332"
+  "netbirdVersion": "0.86.1",
+  "netbirdSHA256": "c9a4aa27aaa67e0a01f0c2f09f9e6936256860a0c2d829c979424f5af7a36180"
 }
