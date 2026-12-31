@@ -341,6 +341,13 @@ rm -f /var/run/netbird.sock /var/run/netbird.pid
 # Tear down the WireGuard interface if it's still up
 ip link delete wt0 2>/dev/null
 
+# Drop the container block rules while the script still exists
+NETBIRD_BLOCK=/usr/local/emhttp/plugins/netbird/scripts/container-block.sh
+if [ -f "$NETBIRD_BLOCK" ] && ! sh "$NETBIRD_BLOCK" remove && ! { sleep 2; sh "$NETBIRD_BLOCK" remove; }; then
+    echo "WARNING: could not remove the container block firewall rules."
+    echo "They have no effect without NetBird and are gone after a reboot."
+fi
+
 # Remove binary (default path plus any stray copy still on PATH)
 rm -f /usr/local/sbin/netbird
 for b in $(command -v netbird 2>/dev/null); do rm -f "$b"; done

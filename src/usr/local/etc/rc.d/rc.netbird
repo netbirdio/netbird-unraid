@@ -38,6 +38,10 @@ is_running() {
 }
 
 start_netbird() {
+    # Before wt0 exists, so containers get no window at boot. A failure is
+    # logged but does not keep a remote server off the network.
+    sh /usr/local/emhttp/plugins/netbird/scripts/container-block.sh
+
     if is_running ; then
         log "NetBird daemon already running."
         return 0

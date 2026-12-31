@@ -485,7 +485,16 @@ switch ($action) {
             Netbird\nbUnlock($lock);
             break;
         }
-        $globalCfg = ['ENABLE_NETBIRD' => $enable, 'LOG_LEVEL' => $log, 'ENABLE_SSH' => $ssh, 'MANAGE_DNS' => $dns, 'LAZY_CONNECTION' => $lazy] + Netbird\pqModeCfg($pq);
+        // Firewall rules only, applied by apply.sh without a reconnect. Older
+        // forms that omit it preserve the saved value.
+        $block = $_POST['BLOCK_CONTAINERS'] ?? (Netbird\readCfg()['BLOCK_CONTAINERS'] ?? '0');
+        if (!in_array($block, ['0', '1'], true)) {
+            http_response_code(400);
+            echo json_encode(['type' => 'error', 'message' => 'Invalid container block setting.']);
+            Netbird\nbUnlock($lock);
+            break;
+        }
+        $globalCfg = ['ENABLE_NETBIRD' => $enable, 'LOG_LEVEL' => $log, 'ENABLE_SSH' => $ssh, 'MANAGE_DNS' => $dns, 'LAZY_CONNECTION' => $lazy, 'BLOCK_CONTAINERS' => $block] + Netbird\pqModeCfg($pq);
         $mode      = 'ensure';
 
         // Disabling is deliberately independent of profile state. A fresh
